@@ -91,6 +91,11 @@ export const DEFAULTS: Settings = {
    */
   notificationOwners: [],
   /**
+   * Repositories, as "owner/name", in which the notification sweep clears every thread, mentions
+   * and review requests included. The sweep ignores one outside the notification owners.
+   */
+  notificationClearAllRepos: [],
+  /**
    * Which checks to run.
    *
    * Disabled checks appear explicitly in the diagnostic report.
@@ -149,6 +154,10 @@ export function loadSettings(): Settings {
   if (!Array.isArray(settings.notificationOwners)
     || settings.notificationOwners.some((o) => typeof o !== "string" || !/^[A-Za-z0-9-]+$/.test(o))) {
     throw new Error(`${file}: "notificationOwners" must list GitHub account names`);
+  }
+  if (!Array.isArray(settings.notificationClearAllRepos)
+    || settings.notificationClearAllRepos.some((r) => typeof r !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(r))) {
+    throw new Error(`${file}: "notificationClearAllRepos" must list repositories as "owner/name"`);
   }
   if (typeof settings.recovery.enabled !== "boolean" || typeof settings.recovery.allowWatchdogMerge !== "boolean") {
     throw new Error("Recovery enabled and allowWatchdogMerge must be booleans");

@@ -100,6 +100,19 @@ describe("loadSettings", () => {
     }
   });
 
+  test("defaults the repositories to clear entirely to none", () => {
+    assert.deepEqual(loadWith({ "config.json": JSON.stringify({ repos: ["o/r"] }) }).loadSettings().notificationClearAllRepos, []);
+    const listed = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationClearAllRepos: ["o/r", "o_x/r.io"] }) });
+    assert.deepEqual(listed.loadSettings().notificationClearAllRepos, ["o/r", "o_x/r.io"]);
+  });
+
+  test("rejects repositories to clear entirely that are not owner/name", () => {
+    for (const notificationClearAllRepos of ["o/r", ["o"], ["o/r/x"], [" o/r"], [42]]) {
+      const m = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationClearAllRepos }) });
+      assert.throws(() => m.loadSettings(), /notificationClearAllRepos/);
+    }
+  });
+
   test("reports the position of malformed JSON", () => {
     const m = loadWith({ "config.json": '{"repos":[' });
     assert.throws(() => m.loadSettings(), /is not valid JSON/);

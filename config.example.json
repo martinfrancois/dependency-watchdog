@@ -44,6 +44,11 @@
     "gh is logged in as. Add an organisation you own to include its repositories."
   ],
   "notificationOwners": [],
+  "$comment_notification_clear_all": [
+    "Repositories, as owner/name, where the sweep clears every thread, mentions and review requests",
+    "included. It ignores one outside the notification owners. Use the current name after a rename."
+  ],
+  "notificationClearAllRepos": [],
   "$comment_checks": [
     "Every check is on by default. A missing lockfile skips the maintenance check.",
     "Strict merge rules do not skip default-branch inspection."

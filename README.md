@@ -408,9 +408,21 @@ it marks these threads done:
 
 A release a person published stays.
 
+Some repositories need nothing from your inbox at all, for example ones where agents do all the
+work as your account, so their mentions and review requests are the agents' own. List them under
+`notificationClearAllRepos` in `config.json` as `owner/name`, for example
+`["your-org/your-repo"]`, and the sweep marks every thread in them done, whatever its type or
+reason, without looking up the pull request, release or comments behind it. The sweep ignores a
+listed repository outside the `notificationOwners`, or outside your own account when that list is
+empty. A repository that does not exist yet can be listed in advance.
+GitHub reports a renamed repository's threads under its new name, so the list needs the current
+name. To stop clearing a repository, remove it from the list; the threads already cleared stay
+done and new ones arrive as usual.
+
 The sweep looks at read threads too, because opening a pull request or its email marks the thread
-read but leaves it in the inbox. A thread where someone mentions you stays, and keeps staying for 90
-days even after a later rebase changes the reason GitHub reports for it. Bots write your handle into
+read but leaves it in the inbox. Outside `notificationClearAllRepos`, a thread where someone
+mentions you stays, and keeps staying for 90 days even after a later rebase changes the reason
+GitHub reports for it. Bots write your handle into
 changelogs and release notes, which GitHub also reports as a mention, and review bots do the same on
 your pull requests, so on a release-please pull request, a prune pull request or one of your closed
 pull requests only another person's mention in a comment or review counts, and on a bot's release
@@ -442,7 +454,10 @@ one full listing, and forgets which threads were protected by a mention.
 A run only looks at threads updated since the previous one, and never looks again at a thread it
 already decided on until something new happens there. A new rule therefore leaves the threads
 already in the inbox alone. To apply it to them, remove `listedAt`, `lastModified`, `nextPollAt`
-and `decided` from that file and keep `mentioned`; the next run then makes one full listing.
+and `decided` from that file and keep `mentioned`; the next run then makes one full listing. Adding
+a repository to `notificationClearAllRepos` does this by itself: the file remembers the list, and
+the first poll after the list gains a repository makes the full listing. If a thread in a listed
+repository cannot be decided in a run, the next poll makes a full listing again.
 
 ## Limitations
 
