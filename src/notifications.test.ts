@@ -106,8 +106,18 @@ function fakeGitHub(threads: Thread[], routes: Record<string, unknown> = {}, del
 }
 
 const lastModified = "Mon, 19 Oct 2026 13:28:39 GMT";
-const changed: Fetch = async () => response(200, { "Last-Modified": lastModified, "X-Poll-Interval": "60" });
+const etag = 'W/"changed"';
+const changed: Fetch = async () => response(200, { ETag: etag, "X-Poll-Interval": "60" });
 const quiet = () => {};
+
+/**
+ * An inbox whose first page does not change, as GitHub answered for it in December 2026: a 304
+ * only to If-None-Match with its ETag, and a 200 to If-Modified-Since.
+ */
+const stableInbox: Fetch = async (_e, headers) =>
+  headers["If-None-Match"] === etag
+    ? response(304, { ETag: etag, "X-Poll-Interval": "60" })
+    : response(200, { ETag: etag, "Last-Modified": lastModified, "X-Poll-Interval": "60" });
 const me = (owns = true, clearsAll = false): Reader => ({ login: async () => "me", owns: async () => owns, clearsAll: () => clearsAll });
 const originOf = async (t: Thread, r: Reader, runner: Runner) => (await classify(t, r, runner))?.origin ?? null;
 
@@ -579,13 +589,43 @@ describe("sweep", () => {
     assert.deepEqual(report.state.decided, { "1": UPDATED });
   });
 
+  test("an inbox whose ETag did not change costs no listing", async () => {
+    const gh = fakeGitHub([thread("1")], { "repos/o/r/pulls/1": pr("someone") });
+    const fetch = stableInbox;
+    const first = await sweep({ owners: ["o"], state: {}, now: 0, fetch, runner: gh.runner, log: quiet });
+    const before = gh.calls.length;
+    await sweep({ owners: ["o"], state: first.state, now: 60_000, fetch, runner: gh.runner, log: quiet });
+    assert.equal(gh.calls.length, before, "nothing listed or looked up");
+  });
+
+  test("a pull request merged without changing the ETag is cleared at the next full listing", async () => {
+    const minute = 60_000;
+    const t0 = Date.parse("2026-11-09T16:03:40Z");
+    const fetch = stableInbox;
+    const open = fakeGitHub([thread("5", { updated_at: "2026-11-09T16:03:10Z" })], { "repos/o/r/pulls/5": { ...pr("me"), state: "open", closed_at: null } });
+    let state = (await sweep({ owners: ["o"], state: {}, now: t0, fetch, runner: open.runner, log: quiet })).state;
+    // The reader merges at 16:16:40. That delivers nothing, so the first page and its ETag stay.
+    const merged = fakeGitHub([thread("5", { updated_at: "2026-11-09T16:17:01Z" })], { "repos/o/r/pulls/5": { ...ownClosed, closed_at: "2026-11-09T16:16:40Z" }, ...commentRoutes([]) }, { "5": "2026-11-09T16:03:10Z" });
+    for (let m = 1; m < 15; m++) state = (await sweep({ owners: ["o"], state, now: t0 + m * minute, fetch, runner: merged.runner, log: quiet })).state;
+    assert.deepEqual(merged.calls, [], "nothing listed while the ETag holds");
+    await sweep({ owners: ["o"], state, now: t0 + 15 * minute, fetch, runner: merged.runner, log: quiet });
+    assert.deepEqual(merged.deleted, ["5"]);
+  });
+
+  test("a changed first page without an ETag makes the next poll unconditional", async () => {
+    const gh = fakeGitHub([]);
+    const noTag: Fetch = async () => response(200, { "X-Poll-Interval": "60" });
+    const report = await sweep({ state: { etag, listedAt: 0 }, now: 60_000, fetch: noTag, runner: gh.runner, log: quiet });
+    assert.equal(report.state.etag, undefined);
+  });
+
   test("a 304 lists nothing and keeps what was decided before", async () => {
     const gh = fakeGitHub([thread("1")]);
     const seen: Record<string, string>[] = [];
     const notModified: Fetch = async (_e, headers) => { seen.push(headers); return response(304, { "X-Poll-Interval": "60" }); };
-    const state = { lastModified, decided: { "1": UPDATED } };
+    const state = { etag, listedAt: 0, decided: { "1": UPDATED } };
     const report = await sweep({ state, now: 1_000, fetch: notModified, runner: gh.runner });
-    assert.deepEqual(seen, [{ "If-Modified-Since": lastModified }]);
+    assert.deepEqual(seen, [{ "If-None-Match": etag }]);
     assert.equal(gh.calls.length, 0);
     assert.deepEqual(report.state, { ...state, nextPollAt: 61_000, clearAllRepos: [] });
   });
@@ -647,7 +687,7 @@ describe("sweep", () => {
 
   test("a newly listed repository starts one full listing that keeps the mentions", async () => {
     const gh = fakeGitHub([thread("1")]);
-    const state = { lastModified, nextPollAt: 30_000, decided: { "1": UPDATED }, mentioned: { "9": 0 }, clearAllRepos: ["o/old"] };
+    const state = { etag, listedAt: 0, nextPollAt: 30_000, decided: { "1": UPDATED }, mentioned: { "9": 0 }, clearAllRepos: ["o/old"] };
     const seen: Record<string, string>[] = [];
     const fetch: Fetch = async (e, h) => { seen.push(h); return changed(e, h); };
     const early = await sweep({ owners: ["o"], clearAll: ["o/old", "O/R"], state, now: 0, fetch, runner: gh.runner });
@@ -667,7 +707,7 @@ describe("sweep", () => {
     assert.equal(first.errors.length, 1, "without listed owners, ownership needs the reader's login");
     assert.deepEqual(first.state.decided, { "2": UPDATED }, "the decided thread is not looked up again");
     // GitHub answers 304 to a conditional request, as it would for an inbox that did not change.
-    const unchanged: Fetch = async (_e, headers) => headers["If-Modified-Since"] ? response(304) : changed("", {});
+    const unchanged: Fetch = async (_e, headers) => headers["If-None-Match"] ? response(304) : changed("", {});
     const recovered = fakeGitHub([mine, issue]);
     await sweep({ clearAll: ["me/r"], state: first.state, now: 60_000, fetch: unchanged, runner: recovered.runner, log: quiet });
     assert.deepEqual(recovered.deleted, ["1"]);
@@ -676,7 +716,7 @@ describe("sweep", () => {
   test("an unchanged or shorter list of repositories keeps the state", async () => {
     for (const clearAll of [["o/r", "o/old"], ["o/r"]]) {
       const gh = fakeGitHub([thread("1")]);
-      const state = { lastModified, decided: { "1": UPDATED }, clearAllRepos: ["o/old", "o/r"] };
+      const state = { etag, decided: { "1": UPDATED }, clearAllRepos: ["o/old", "o/r"] };
       const report = await sweep({ owners: ["o"], clearAll, state, now: 60_000, fetch: changed, runner: gh.runner, log: quiet });
       assert.deepEqual(gh.lookups(), [], "the thread decided before is not looked up again");
       assert.deepEqual(gh.deleted, []);
@@ -701,8 +741,8 @@ describe("markDone", () => {
 describe("sweep state", () => {
   test("round-trips through the state file", () => {
     const file = path.join(mkdtempSync(path.join(tmpdir(), "sweep-")), "nested", "notifications.json");
-    saveSweepState({ lastModified, nextPollAt: 5, decided: { "1": UPDATED } }, file);
-    assert.deepEqual(loadSweepState(file), { lastModified, nextPollAt: 5, decided: { "1": UPDATED } });
+    saveSweepState({ etag, nextPollAt: 5, decided: { "1": UPDATED } }, file);
+    assert.deepEqual(loadSweepState(file), { etag, nextPollAt: 5, decided: { "1": UPDATED } });
   });
 
   test("a missing or corrupt file starts fresh", () => {

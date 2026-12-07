@@ -29,6 +29,14 @@ const KEEP_REASONS = new Set(["mention", "team_mention"]);
 /** GitHub asks for this many seconds between polls unless X-Poll-Interval says otherwise. */
 const DEFAULT_POLL_SECONDS = 60;
 
+/**
+ * How often the sweep lists the whole inbox although the ETag says nothing changed. The listing is
+ * ordered by when a notification was last delivered, and the reader's own actions deliver nothing,
+ * so merging a pull request whose thread is not on the first page leaves that page, and its ETag,
+ * as they were. Measured in December 2026.
+ */
+const FULL_LISTING_MS = 15 * 60_000;
+
 /** How long a thread that carried a mention is protected after its last mention. */
 const MENTION_KEEP_MS = 90 * 86_400_000;
 
@@ -56,9 +64,13 @@ export type Thread = {
  *
  * `clearAllRepos` is the lowercased list of repositories cleared entirely, as of the last run. A
  * repository added to it makes the next poll start over; see forNewRepos.
+ *
+ * `etag` is the first page's ETag from the last poll, and `listedAt` when the sweep last listed
+ * the whole inbox.
  */
 export type SweepState = {
-  lastModified?: string;
+  etag?: string;
+  listedAt?: number;
   nextPollAt?: number;
   decided?: Record<string, string>;
   mentioned?: Record<string, number>;
@@ -351,11 +363,13 @@ export type SweepReport = { polled: boolean; cleared: Thread[]; errors: string[]
 /**
  * One poll of the inbox.
  *
- * The first request is conditional on the Last-Modified value of the previous one. GitHub answers a
- * 304 when nothing arrived, and a 304 does not count against the rate limit, so polling every
- * minute costs nothing while the inbox is quiet. A changed inbox costs a listing of every thread,
- * one request per 50, plus a few lookups for each thread in the reader's repositories not decided
- * before. Threads elsewhere cost none.
+ * The first request is conditional on the ETag of the previous one. GitHub answers a 304 when the
+ * first page did not change, and a 304 does not count against the rate limit. GitHub answers
+ * If-Modified-Since with a 200 even then, so it is not used. A changed first page, or the first
+ * poll at least FULL_LISTING_MS after the last listing, costs a listing of every thread, one
+ * request per 50, plus a few lookups for each thread in the reader's repositories not decided
+ * before. Threads elsewhere cost none. A quiet inbox therefore costs one listing at the first poll
+ * at least FULL_LISTING_MS after the previous one.
  *
  * The listing never uses `since`. GitHub filters it by when a notification was last delivered,
  * not by the updated_at it reports, and the reader's own actions deliver nothing. Once `since` had
@@ -388,13 +402,16 @@ export async function sweep({
   if (state.nextPollAt !== undefined && now < state.nextPollAt) {
     return { polled: false, cleared: [], errors: [], state };
   }
-  const conditional: Record<string, string> = state.lastModified ? { "If-Modified-Since": state.lastModified } : {};
+  const conditional: Record<string, string> = state.etag ? { "If-None-Match": state.etag } : {};
   const first = await fetch("notifications?all=true&per_page=1", conditional);
   const interval = Number(first.headers.get("x-poll-interval")) || DEFAULT_POLL_SECONDS;
-  const lastModified = first.headers.get("last-modified") ?? state.lastModified;
-  const polled: SweepState = { ...state, ...(lastModified === undefined ? {} : { lastModified }), nextPollAt: now + interval * 1000 };
-  if (first.status === 304) return { polled: true, cleared: [], errors: [], state: polled };
-  if (first.status !== 200) throw new Error(`GitHub answered ${first.status} for notifications`);
+  // A 200 without an ETag makes the next poll unconditional.
+  const etag = first.status === 304 ? state.etag : first.headers.get("etag");
+  const { etag: _previous, ...rest } = state;
+  const polled: SweepState = { ...rest, ...(etag === undefined ? {} : { etag }), nextPollAt: now + interval * 1000 };
+  const due = state.listedAt === undefined || now - state.listedAt >= FULL_LISTING_MS;
+  if (first.status === 304 && !due) return { polled: true, cleared: [], errors: [], state: polled };
+  if (first.status !== 200 && first.status !== 304) throw new Error(`GitHub answered ${first.status} for notifications`);
 
   const threads = await gh<Thread[]>("notifications?all=true&per_page=50", { paginate: true, runner });
 
@@ -428,12 +445,13 @@ export async function sweep({
     const number = thread.subject.url?.split("/").pop() ?? "-";
     log(`${dryRun ? "would clear" : "cleared"} ${thread.repository.full_name} ${thread.subject.type} ${number} (${thread.reason}) ${thread.subject.title}`);
   }
+  const next: SweepState = { ...polled, listedAt: now, decided, mentioned };
   if (undecidedListed) {
     // The next poll lists again instead of waiting for the inbox to change.
-    const { lastModified: _, ...unconditional } = polled;
-    return { polled: true, cleared: done, errors, state: { ...unconditional, decided, mentioned } };
+    const { etag: _, ...unconditional } = next;
+    return { polled: true, cleared: done, errors, state: unconditional };
   }
-  return { polled: true, cleared: done, errors, state: { ...polled, decided, mentioned } };
+  return { polled: true, cleared: done, errors, state: next };
 }
 
 /** DELETE marks a thread done, which removes it from the inbox until something new happens on it. */
