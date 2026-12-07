@@ -100,7 +100,7 @@ function fakeGitHub(threads: Thread[], routes: Record<string, unknown> = {}) {
 const lastModified = "Mon, 19 Oct 2026 13:28:39 GMT";
 const changed: Fetch = async () => response(200, { "Last-Modified": lastModified, "X-Poll-Interval": "60" });
 const quiet = () => {};
-const me = (owns = true): Reader => ({ login: async () => "me", owns: async () => owns });
+const me = (owns = true, clearsAll = false): Reader => ({ login: async () => "me", owns: async () => owns, clearsAll: () => clearsAll });
 const originOf = async (t: Thread, r: Reader, runner: Runner) => (await classify(t, r, runner))?.origin ?? null;
 
 describe("parseResponse", () => {
@@ -192,7 +192,7 @@ describe("originOf", () => {
 
   test("the reader's login is only looked up when no bot's pull request decides it", async () => {
     const gh = fakeGitHub([], releaseRoutes("1", actions, [pr("renovate[bot]")]));
-    const noLogin: Reader = { login: async () => assert.fail("login looked up"), owns: async () => true };
+    const noLogin: Reader = { login: async () => assert.fail("login looked up"), owns: async () => true, clearsAll: () => false };
     await originOf(release("1"), noLogin, gh.runner);
   });
 
@@ -262,6 +262,23 @@ describe("originOf", () => {
     assert.deepEqual(gh.calls, []);
   });
 
+  test("in a repository listed to clear everything, every thread counts and nothing is looked up", async () => {
+    const gh = fakeGitHub([]);
+    for (const t of [
+      thread("1"),
+      thread("2", { subject: { type: "Issue", title: "t", url: `${API}repos/o/r/issues/2` } }),
+      thread("3", { subject: { type: "CheckSuite", title: "CI failed", url: null } }),
+      thread("4", { subject: { type: "Discussion", title: "t", url: `${API}repos/o/r/discussions/4` } }),
+    ]) assert.equal(await originOf(t, me(true, true), gh.runner), "clear-all", t.id);
+    assert.deepEqual(gh.calls, []);
+  });
+
+  test("a repository listed to clear everything but outside the reader's repositories stays", async () => {
+    const gh = fakeGitHub([], { "repos/o/r/pulls/1": pr("renovate[bot]") });
+    assert.equal(await originOf(thread("1"), me(false, true), gh.runner), null);
+    assert.deepEqual(gh.calls, []);
+  });
+
   test("a pull request that no longer exists comes from nobody", async () => {
     const gh = fakeGitHub([], { "repos/o/r/pulls/9": new Error("gh: Not Found (HTTP 404)") });
     assert.equal(await originOf(thread("9"), me(), gh.runner), null);
@@ -291,6 +308,14 @@ describe("reader", () => {
     assert.equal(await r.owns("my-org/x"), true);
     assert.equal(await r.owns("someone-else/x"), false);
     assert.deepEqual(gh.calls, []);
+  });
+
+  test("matches the repositories listed to clear everything by full name, ignoring case", () => {
+    const r = reader(["o"], fakeGitHub([]).runner, ["O/Project"]);
+    assert.equal(r.clearsAll("o/project"), true);
+    assert.equal(r.clearsAll("o/project-two"), false);
+    assert.equal(r.clearsAll("other/project"), false);
+    assert.equal(reader(["o"]).clearsAll("o/project"), false);
   });
 
   test("a failed login lookup is retried rather than remembered", async () => {
@@ -527,7 +552,7 @@ describe("sweep", () => {
     const report = await sweep({ state, now: 1_000, fetch: notModified, runner: gh.runner });
     assert.deepEqual(seen, [{ "If-Modified-Since": lastModified }]);
     assert.equal(gh.calls.length, 0);
-    assert.deepEqual(report.state, { ...state, nextPollAt: 61_000 });
+    assert.deepEqual(report.state, { ...state, nextPollAt: 61_000, clearAllRepos: [] });
   });
 
   test("the first poll is unconditional", async () => {
@@ -567,6 +592,66 @@ describe("sweep", () => {
     assert.equal(report.errors.length, 1);
     assert.match(report.errors[0]!, /^o\/r PR 1: .*401/);
     assert.equal(report.state.decided?.["1"], undefined, "retried on the next listing");
+  });
+
+  test("in a repository listed to clear everything, mentions, review requests, issues and CI threads are cleared", async () => {
+    const gh = fakeGitHub([
+      thread("1", { reason: "mention" }),
+      thread("2", { reason: "review_requested" }),
+      thread("3", { reason: "author", subject: { type: "Issue", title: "t", url: `${API}repos/o/r/issues/3` } }),
+      thread("4", { reason: "ci_activity", subject: { type: "CheckSuite", title: "CI failed", url: null } }),
+      thread("5", { repository: { full_name: "o/other" }, subject: { type: "Issue", title: "t", url: `${API}repos/o/other/issues/5` } }),
+      thread("6", { repository: { full_name: "x/r" } }),
+    ]);
+    const lines: string[] = [];
+    await sweep({ owners: ["o"], clearAll: ["o/r", "x/r"], state: {}, now: 0, fetch: changed, runner: gh.runner, log: (l) => lines.push(l) });
+    assert.deepEqual(gh.deleted, ["1", "2", "3", "4"]);
+    assert.deepEqual(gh.lookups(), [], "a listed repository needs no lookups, the others' threads here need none either");
+    assert.equal(lines[3], "cleared o/r CheckSuite - (ci_activity) CI failed");
+  });
+
+  test("a newly listed repository starts one full listing that keeps the mentions", async () => {
+    const gh = fakeGitHub([thread("1")]);
+    const state = { lastModified, nextPollAt: 30_000, listedAt: 5, decided: { "1": UPDATED }, mentioned: { "9": 0 }, clearAllRepos: ["o/old"] };
+    const seen: Record<string, string>[] = [];
+    const fetch: Fetch = async (e, h) => { seen.push(h); return changed(e, h); };
+    const early = await sweep({ owners: ["o"], clearAll: ["o/old", "O/R"], state, now: 0, fetch, runner: gh.runner });
+    assert.equal(early.polled, false, "the poll interval GitHub asked for still holds");
+    const report = await sweep({ owners: ["o"], clearAll: ["o/old", "O/R"], state: early.state, now: 60_000, fetch, runner: gh.runner, log: quiet });
+    assert.deepEqual(seen, [{}], "the first request is unconditional");
+    assert.equal(gh.calls[0], "notifications?all=true&per_page=50", "the listing has no since");
+    assert.deepEqual(gh.deleted, ["1"], "a thread decided before is decided again");
+    assert.deepEqual(report.state.mentioned, { "9": 0 });
+    assert.deepEqual(report.state.clearAllRepos, ["o/old", "o/r"]);
+  });
+
+  test("a thread in a listed repository that could not be decided makes the next poll list in full", async () => {
+    const mine = thread("1", { repository: { full_name: "me/r" } });
+    const issue = thread("2", { subject: { type: "Issue", title: "t", url: `${API}repos/o/r/issues/2` } });
+    const state = { lastModified, nextPollAt: 30_000, listedAt: 5, decided: {} };
+    const skipped = await sweep({ clearAll: ["me/r"], state, now: 0, fetch: changed });
+    assert.equal(skipped.polled, false);
+    const failing = fakeGitHub([mine, issue], { user: new Error("gh: timeout") });
+    const first = await sweep({ clearAll: ["me/r"], state: skipped.state, now: 60_000, fetch: changed, runner: failing.runner, log: quiet });
+    assert.equal(first.errors.length, 1, "without listed owners, ownership needs the reader's login");
+    assert.equal(first.state.listedAt, undefined);
+    assert.equal(first.state.lastModified, undefined);
+    assert.deepEqual(first.state.decided, { "2": UPDATED }, "the decided thread is not looked up again");
+    const recovered = fakeGitHub([mine, issue]);
+    await sweep({ clearAll: ["me/r"], state: first.state, now: 120_000, fetch: changed, runner: recovered.runner, log: quiet });
+    assert.equal(recovered.calls[0], "notifications?all=true&per_page=50");
+    assert.deepEqual(recovered.deleted, ["1"]);
+  });
+
+  test("an unchanged or shorter list of repositories keeps the state", async () => {
+    for (const clearAll of [["o/r", "o/old"], ["o/r"]]) {
+      const gh = fakeGitHub([thread("1")]);
+      const state = { lastModified, listedAt: Date.parse(UPDATED), decided: { "1": UPDATED }, clearAllRepos: ["o/old", "o/r"] };
+      const report = await sweep({ owners: ["o"], clearAll, state, now: Date.parse(UPDATED) + 60_000, fetch: changed, runner: gh.runner, log: quiet });
+      assert.match(gh.calls[0]!, /&since=/);
+      assert.deepEqual(gh.deleted, []);
+      assert.equal(report.state.listedAt, Date.parse(UPDATED) + 60_000);
+    }
   });
 
   test("an unexpected status fails the run", async () => {

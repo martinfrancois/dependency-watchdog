@@ -59,6 +59,9 @@ export type Thread = {
  * `mentioned` maps a thread id to when it last carried a mention. A thread's reason only reflects
  * its latest event, so a Renovate rebase after a mention would otherwise make the mention look
  * like routine activity.
+ *
+ * `clearAllRepos` is the lowercased list of repositories cleared entirely, as of the last run. A
+ * repository added to it makes the next poll start over; see forNewRepos.
  */
 export type SweepState = {
   lastModified?: string;
@@ -66,6 +69,7 @@ export type SweepState = {
   listedAt?: number;
   decided?: Record<string, string>;
   mentioned?: Record<string, number>;
+  clearAllRepos?: string[];
 };
 
 export type Response = { status: number; headers: Map<string, string>; body: string };
@@ -164,33 +168,46 @@ const isPrunePr = (pr: Pull): boolean => pr.head?.ref?.startsWith(PRUNE_BRANCH_P
  * - "own-closed": a closed pull request the reader opened that no other person has commented on or
  *   reviewed since it closed. Agents working as the reader open most of these, and their merges and
  *   the review bots that comment afterwards fill the inbox.
+ * - "clear-all": any thread, of any type and for any reason, in a repository listed to be cleared
+ *   entirely. Agents act as the reader there, so even a mention or review request is theirs.
  * Other repositories are never classified, because there the same threads are someone else's work,
  * such as an upstream release that ships the reader's fix.
  */
-export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed";
+export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed" | "clear-all";
 
 /** A thread's origin, with the pull request's comments when deciding it already fetched them. */
 export type Classified = { origin: Origin; comments?: Comment[] };
 
-/** Facts about the reader, looked up at most once per run and only when a thread needs them. */
-export type Reader = { login: () => Promise<string>; owns: (repo: string) => Promise<boolean> };
+/**
+ * Facts about the reader, looked up at most once per run and only when a thread needs them.
+ * `clearsAll` only says whether a repository is listed to be cleared entirely; classify() still
+ * requires it to be one of the reader's.
+ */
+export type Reader = {
+  login: () => Promise<string>;
+  owns: (repo: string) => Promise<boolean>;
+  clearsAll: (repo: string) => boolean;
+};
 
 /**
  * A Reader backed by gh. The reader's repositories are those of the listed owners, or of the
  * reader's own account when none are listed. A failed lookup is forgotten, so it does not fail
- * every later thread.
+ * every later thread. A repository listed in `clearAll` matches by the full name GitHub reports for
+ * the thread, which after a rename is the new name.
  */
-export function reader(owners: string[] = [], runner: Runner = defaultRunner): Reader {
+export function reader(owners: string[] = [], runner: Runner = defaultRunner, clearAll: string[] = []): Reader {
   let value: Promise<string> | undefined;
   const login = () => (value ??= gh<{ login: string }>("user", { runner }).then((u) => u.login)
     .catch((error: unknown) => { value = undefined; throw error; }));
   const listed = new Set(owners.map((owner) => owner.toLowerCase()));
+  const everything = new Set(clearAll.map((repo) => repo.toLowerCase()));
   return {
     login,
     owns: async (repo) => {
       const owner = repo.split("/")[0]!.toLowerCase();
       return listed.size > 0 ? listed.has(owner) : owner === (await login()).toLowerCase();
     },
+    clearsAll: (repo) => everything.has(repo.toLowerCase()),
   };
 }
 
@@ -201,6 +218,7 @@ export function reader(owners: string[] = [], runner: Runner = defaultRunner): R
 export async function classify(thread: Thread, me: Reader, runner: Runner = defaultRunner): Promise<Classified | null> {
   const url = thread.subject.url;
   const repo = thread.repository.full_name;
+  if (me.clearsAll(repo)) return await me.owns(repo) ? { origin: "clear-all" } : null;
   if (url === null || !["PullRequest", "Release"].includes(thread.subject.type) || !await me.owns(repo)) return null;
   try {
     if (thread.subject.type === "PullRequest") {
@@ -284,7 +302,8 @@ async function mentionKeeps(
   if (mentionedAt === undefined) return false;
   switch (origin) {
     case "renovate": return true;
-    case "release": return false;
+    case "release":
+    case "clear-all": return false;
     case "release-pr":
     case "prune":
     case "own-closed": {
@@ -302,6 +321,20 @@ async function mentionKeeps(
 
 export function notificationStatePath(): string {
   return path.join(path.dirname(statePath()), "notifications.json");
+}
+
+/**
+ * Threads in a newly listed repository were decided under the old rules, or fall before the next
+ * listing's window, so a repository added to `clearAll` forgets everything but the mentions and
+ * the poll deadline, and the next poll makes one full listing. Removing a repository needs nothing:
+ * what was cleared stays cleared, and new threads there are decided under the shorter list.
+ */
+export function forNewRepos(state: SweepState, clearAll: string[]): SweepState {
+  const repos = clearAll.map((repo) => repo.toLowerCase());
+  const known = new Set(state.clearAllRepos ?? []);
+  if (repos.every((repo) => known.has(repo))) return { ...state, clearAllRepos: repos };
+  const { mentioned, nextPollAt } = state;
+  return { ...(mentioned && { mentioned }), ...(nextPollAt !== undefined && { nextPollAt }), clearAllRepos: repos };
 }
 
 /** An unreadable state file costs one full listing, so it resets rather than failing. */
@@ -335,10 +368,11 @@ export type SweepReport = { polled: boolean; cleared: Thread[]; errors: string[]
  * the token cannot read does not leave the whole inbox uncleared.
  */
 export async function sweep({
-  state,
+  state: saved,
   now = Date.now(),
   dryRun = false,
   owners = [],
+  clearAll = [],
   fetch = defaultFetch,
   runner = defaultRunner,
   log = console.log,
@@ -347,10 +381,12 @@ export async function sweep({
   now?: number;
   dryRun?: boolean;
   owners?: string[];
+  clearAll?: string[];
   fetch?: Fetch;
   runner?: Runner;
   log?: (line: string) => void;
 }): Promise<SweepReport> {
+  const state = forNewRepos(saved, clearAll);
   if (state.nextPollAt !== undefined && now < state.nextPollAt) {
     return { polled: false, cleared: [], errors: [], state };
   }
@@ -373,7 +409,8 @@ export async function sweep({
     .filter(([, at]) => now - at < MENTION_KEEP_MS));
   const done: Thread[] = [];
   const errors: string[] = [];
-  const me = reader(owners, runner);
+  const me = reader(owners, runner, clearAll);
+  let undecidedListed = false;
   for (const thread of threads) {
     if (KEEP_REASONS.has(thread.reason)) mentioned[thread.id] = now;
     if (decided[thread.id] === thread.updated_at) continue;
@@ -384,14 +421,22 @@ export async function sweep({
       keep = classified !== null && await mentionKeeps(thread, classified, mentioned[thread.id], me, runner);
     } catch (error) {
       errors.push(`${thread.repository.full_name} ${thread.subject.title}: ${(error as Error).message}`);
+      undecidedListed ||= me.clearsAll(thread.repository.full_name);
       continue;
     }
     decided[thread.id] = thread.updated_at;
     if (classified === null || keep) continue;
     if (!dryRun) await markDone(thread.id, runner);
     done.push(thread);
-    const number = thread.subject.url?.split("/").pop();
+    // A CheckSuite thread has no subject URL and so no number.
+    const number = thread.subject.url?.split("/").pop() ?? "-";
     log(`${dryRun ? "would clear" : "cleared"} ${thread.repository.full_name} ${thread.subject.type} ${number} (${thread.reason}) ${thread.subject.title}`);
+  }
+  if (undecidedListed) {
+    // A later listing from listedAt could miss the undecided thread if it is old, so the next poll
+    // lists everything again. The decisions made here still spare those threads a second lookup.
+    const { lastModified: _, listedAt: __, ...unconditional } = polled;
+    return { polled: true, cleared: done, errors, state: { ...unconditional, decided, mentioned } };
   }
   return { polled: true, cleared: done, errors, state: { ...polled, listedAt: now, decided, mentioned } };
 }
@@ -408,8 +453,8 @@ export async function markDone(id: string, runner: Runner = defaultRunner): Prom
  */
 export async function runSweep(argv = process.argv): Promise<void> {
   const dryRun = argv.includes("--dry-run");
-  const owners = loadSettings().notificationOwners;
-  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners });
+  const { notificationOwners: owners, notificationClearAllRepos: clearAll } = loadSettings();
+  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll });
   if (!dryRun) saveSweepState(report.state);
   if (report.errors.length > 0) throw new Error(`${report.errors.length} lookups failed:\n${report.errors.join("\n")}`);
 }
