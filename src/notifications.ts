@@ -29,13 +29,6 @@ const KEEP_REASONS = new Set(["mention", "team_mention"]);
 /** GitHub asks for this many seconds between polls unless X-Poll-Interval says otherwise. */
 const DEFAULT_POLL_SECONDS = 60;
 
-/**
- * How far before the previous listing the next one starts. Last-Modified trailed the listing by
- * about 20 seconds when probed, so a listing that started exactly at the previous one could miss a
- * thread GitHub had not counted yet.
- */
-const SINCE_MARGIN_MS = 10 * 60_000;
-
 /** How long a thread that carried a mention is protected after its last mention. */
 const MENTION_KEEP_MS = 90 * 86_400_000;
 
@@ -54,11 +47,12 @@ export type Thread = {
  * was cleared or kept. The listing has to ask for read threads too, since opening a pull request or
  * its email marks the thread read without removing it from the inbox, and GitHub's listing then
  * also returns threads already marked done. Remembering every decision is what stops each poll
- * from looking up the same threads again while they stay inside the listing window.
+ * from looking up the same threads again while they stay listed.
  *
- * `mentioned` maps a thread id to when it last carried a mention. A thread's reason only reflects
- * its latest event, so a Renovate rebase after a mention would otherwise make the mention look
- * like routine activity.
+ * `mentioned` maps a thread id to when it last carried a mention, taken from its updated_at so
+ * that listing the same thread again does not renew it. A thread's reason only reflects its latest
+ * event, so a Renovate rebase after a mention would otherwise make the mention look like routine
+ * activity.
  *
  * `clearAllRepos` is the lowercased list of repositories cleared entirely, as of the last run. A
  * repository added to it makes the next poll start over; see forNewRepos.
@@ -66,7 +60,6 @@ export type Thread = {
 export type SweepState = {
   lastModified?: string;
   nextPollAt?: number;
-  listedAt?: number;
   decided?: Record<string, string>;
   mentioned?: Record<string, number>;
   clearAllRepos?: string[];
@@ -324,10 +317,10 @@ export function notificationStatePath(): string {
 }
 
 /**
- * Threads in a newly listed repository were decided under the old rules, or fall before the next
- * listing's window, so a repository added to `clearAll` forgets everything but the mentions and
- * the poll deadline, and the next poll makes one full listing. Removing a repository needs nothing:
- * what was cleared stays cleared, and new threads there are decided under the shorter list.
+ * Threads in a newly listed repository were decided under the old rules, so a repository added to
+ * `clearAll` forgets everything but the mentions and the poll deadline, and the next poll decides
+ * every thread again. Removing a repository needs nothing: what was cleared stays cleared, and new
+ * threads there are decided under the shorter list.
  */
 export function forNewRepos(state: SweepState, clearAll: string[]): SweepState {
   const repos = clearAll.map((repo) => repo.toLowerCase());
@@ -360,9 +353,14 @@ export type SweepReport = { polled: boolean; cleared: Thread[]; errors: string[]
  *
  * The first request is conditional on the Last-Modified value of the previous one. GitHub answers a
  * 304 when nothing arrived, and a 304 does not count against the rate limit, so polling every
- * minute costs nothing while the inbox is quiet. A changed inbox costs a listing of the threads
- * updated since the previous one, plus a few lookups for each thread in the reader's repositories
- * not decided before. Threads elsewhere cost none.
+ * minute costs nothing while the inbox is quiet. A changed inbox costs a listing of every thread,
+ * one request per 50, plus a few lookups for each thread in the reader's repositories not decided
+ * before. Threads elsewhere cost none.
+ *
+ * The listing never uses `since`. GitHub filters it by when a notification was last delivered,
+ * not by the updated_at it reports, and the reader's own actions deliver nothing. Once `since` had
+ * moved past the last notification on a pull request the reader then merged, the thread never came
+ * back in a listing, so its last decision, taken while it was open, stood.
  *
  * A lookup that fails is reported and the rest of the threads are still handled, so one repository
  * the token cannot read does not leave the whole inbox uncleared.
@@ -398,13 +396,11 @@ export async function sweep({
   if (first.status === 304) return { polled: true, cleared: [], errors: [], state: polled };
   if (first.status !== 200) throw new Error(`GitHub answered ${first.status} for notifications`);
 
-  const since = state.listedAt === undefined ? undefined : state.listedAt - SINCE_MARGIN_MS;
-  const query = since === undefined ? "" : `&since=${new Date(since).toISOString()}`;
-  const threads = await gh<Thread[]>(`notifications?all=true&per_page=50${query}`, { paginate: true, runner });
+  const threads = await gh<Thread[]>("notifications?all=true&per_page=50", { paginate: true, runner });
 
-  // A thread last updated before this listing's start cannot come back unchanged, so its entry goes.
-  const decided = Object.fromEntries(Object.entries(state.decided ?? {})
-    .filter(([, updated]) => since === undefined || Date.parse(updated) >= since));
+  // A thread GitHub no longer lists cannot come back unchanged, so its entry goes.
+  const listed = new Set(threads.map((thread) => thread.id));
+  const decided = Object.fromEntries(Object.entries(state.decided ?? {}).filter(([id]) => listed.has(id)));
   const mentioned = Object.fromEntries(Object.entries(state.mentioned ?? {})
     .filter(([, at]) => now - at < MENTION_KEEP_MS));
   const done: Thread[] = [];
@@ -412,7 +408,7 @@ export async function sweep({
   const me = reader(owners, runner, clearAll);
   let undecidedListed = false;
   for (const thread of threads) {
-    if (KEEP_REASONS.has(thread.reason)) mentioned[thread.id] = now;
+    if (KEEP_REASONS.has(thread.reason)) mentioned[thread.id] = Math.max(mentioned[thread.id] ?? 0, Date.parse(thread.updated_at));
     if (decided[thread.id] === thread.updated_at) continue;
     let classified: Classified | null;
     let keep: boolean;
@@ -433,12 +429,11 @@ export async function sweep({
     log(`${dryRun ? "would clear" : "cleared"} ${thread.repository.full_name} ${thread.subject.type} ${number} (${thread.reason}) ${thread.subject.title}`);
   }
   if (undecidedListed) {
-    // A later listing from listedAt could miss the undecided thread if it is old, so the next poll
-    // lists everything again. The decisions made here still spare those threads a second lookup.
-    const { lastModified: _, listedAt: __, ...unconditional } = polled;
+    // The next poll lists again instead of waiting for the inbox to change.
+    const { lastModified: _, ...unconditional } = polled;
     return { polled: true, cleared: done, errors, state: { ...unconditional, decided, mentioned } };
   }
-  return { polled: true, cleared: done, errors, state: { ...polled, listedAt: now, decided, mentioned } };
+  return { polled: true, cleared: done, errors, state: { ...polled, decided, mentioned } };
 }
 
 /** DELETE marks a thread done, which removes it from the inbox until something new happens on it. */

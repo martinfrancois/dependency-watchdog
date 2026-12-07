@@ -431,9 +431,14 @@ again.
 
 Each run first asks GitHub whether the inbox changed, using `If-Modified-Since` with the previous
 response's `Last-Modified`. GitHub answers `304 Not Modified` when it did not, and a 304 does not
-count against the API rate limit. A changed inbox costs a listing of the threads updated since the
-previous listing, plus a few lookups for each thread not decided before. The sweep also honours
+count against the API rate limit. A changed inbox costs a listing of every thread in it, one request
+per 50 threads, plus a few lookups for each thread not decided before. The sweep also honours
 `X-Poll-Interval`, which was 60 seconds when this was written.
+
+The listing does not use the API's `since` parameter. GitHub filters it by when you were last sent
+a notification on a thread, not by the `updated_at` it reports, and your own actions send you
+nothing. Once `since` has moved past the last notification on a pull request you then merge, the
+merge never shows up in such a listing, and the pull request stayed in the inbox.
 
 A lookup that fails, for example in a repository the `gh` token cannot read, is logged and the run
 carries on with the other threads, then exits non-zero so `systemctl --user status` shows it.
@@ -448,16 +453,16 @@ journalctl --user -u dep-notifications.service -n 50 -o cat
 ```
 
 `~/.local/state/dep-watchdog/notifications.json` keeps the last `Last-Modified`, the next allowed
-poll time, the threads already looked up and the threads that carried a mention. Deleting it costs
-one full listing, and forgets which threads were protected by a mention.
+poll time, the threads already looked up and the threads that carried a mention. Deleting it makes
+the next run decide every thread again, and forgets which threads were protected by a mention.
 
-A run only looks at threads updated since the previous one, and never looks again at a thread it
-already decided on until something new happens there. A new rule therefore leaves the threads
-already in the inbox alone. To apply it to them, remove `listedAt`, `lastModified`, `nextPollAt`
-and `decided` from that file and keep `mentioned`; the next run then makes one full listing. Adding
-a repository to `notificationClearAllRepos` does this by itself: the file remembers the list, and
-the first poll after the list gains a repository makes the full listing. If a thread in a listed
-repository cannot be decided in a run, the next poll makes a full listing again.
+A run never looks again at a thread it already decided on until something new happens there. A
+new rule therefore leaves the threads already in the inbox alone. To apply it to them, remove
+`lastModified`, `nextPollAt` and `decided` from that file and keep `mentioned`; the next run then
+decides every thread again. Adding a repository to `notificationClearAllRepos` does this by
+itself: the file remembers the list, and the first poll after the list gains a repository decides
+every thread again. A thread whose lookup failed is looked up again at the next listing, and in a
+repository listed there the next poll lists again even if the inbox did not change.
 
 ## Limitations
 
