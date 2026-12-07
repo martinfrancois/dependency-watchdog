@@ -429,11 +429,18 @@ pull requests only another person's mention in a comment or review counts, and o
 none does. Done threads come back if something new happens on them, and the next run clears them
 again.
 
-Each run first asks GitHub whether the inbox changed, using `If-Modified-Since` with the previous
-response's `Last-Modified`. GitHub answers `304 Not Modified` when it did not, and a 304 does not
-count against the API rate limit. A changed inbox costs a listing of every thread in it, one request
-per 50 threads, plus a few lookups for each thread not decided before. The sweep also honours
-`X-Poll-Interval`, which was 60 seconds when this was written.
+Each run first asks GitHub whether the inbox changed, using `If-None-Match` with the previous
+response's `ETag`. GitHub answers `304 Not Modified` when it did not, and a 304 does not count
+against the API rate limit. `If-Modified-Since` stopped working for this in December 2026: GitHub
+answered it with a `200` every time, so every poll listed the inbox. A changed inbox costs a listing
+of every thread in it, one request per 50 threads, plus a few lookups for each thread not decided
+before. The sweep also honours `X-Poll-Interval`, which was 60 seconds when this was written.
+
+Your own actions do not change the ETag when the thread is not on the first page: GitHub orders the
+listing by when it last sent you a notification on a thread, and your own actions send you nothing.
+So the sweep also lists the whole inbox at the first poll 15 minutes or more after its last listing,
+whatever the ETag says. A pull request you merge long after its last comment from someone else is
+cleared at that listing.
 
 The listing does not use the API's `since` parameter. GitHub filters it by when you were last sent
 a notification on a thread, not by the `updated_at` it reports, and your own actions send you
@@ -452,13 +459,13 @@ node src/cli-notifications.ts --dry-run   # lists what it would clear, marks not
 journalctl --user -u dep-notifications.service -n 50 -o cat
 ```
 
-`~/.local/state/dep-watchdog/notifications.json` keeps the last `Last-Modified`, the next allowed
-poll time, the threads already looked up and the threads that carried a mention. Deleting it makes
+`~/.local/state/dep-watchdog/notifications.json` keeps the last `ETag`, when the inbox was last
+listed, the next allowed poll time, the threads already looked up and the threads that carried a mention. Deleting it makes
 the next run decide every thread again, and forgets which threads were protected by a mention.
 
 A run never looks again at a thread it already decided on until something new happens there. A
 new rule therefore leaves the threads already in the inbox alone. To apply it to them, remove
-`lastModified`, `nextPollAt` and `decided` from that file and keep `mentioned`; the next run then
+`etag`, `nextPollAt` and `decided` from that file and keep `mentioned`; the next run then
 decides every thread again. Adding a repository to `notificationClearAllRepos` does this by
 itself: the file remembers the list, and the first poll after the list gains a repository decides
 every thread again. A thread whose lookup failed is looked up again at the next listing, and in a
