@@ -121,9 +121,10 @@ ENABLE_NOTIFICATIONS=1 ./install.sh   # both jobs plus the notification sweep
 It refuses while anything is still `PLACEHOLDER`, resolves the chat id, dry runs, installs the
 units, enables linger so the timers survive logout and reboot, and starts them.
 
-The units run the node that was on `PATH` when `install.sh` ran, by its directory. A version manager
-such as mise puts the version in that directory, so run `./install.sh` again after upgrading Node,
-or the timers keep the old version and fail once it is uninstalled.
+The installer pins the directory of the running Node executable, even when a version manager
+starts it through a shim. Run `./install.sh` again after upgrading Node, before removing the old
+version. The prune service looks for pnpm beside Node, then in `~/.local/bin` and system directories.
+The installer warns if `pnpm --version` fails on that search path outside the checkout.
 
 ### 7. Verify the part everyone skips
 

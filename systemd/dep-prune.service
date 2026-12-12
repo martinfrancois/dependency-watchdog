@@ -9,16 +9,11 @@ Type=oneshot
 ExecStart=/usr/bin/env node __REPO_DIR__/src/cli-prune.ts
 Environment=HOME=%h
 Environment=DEP_WATCHDOG_CONFIG_DIR=__CONFIG_DIR__
-# The node that runs this and the pnpm it shells out to must be the same toolchain. A user
-# systemd unit inherits a bare PATH with neither, so version managers like mise, nvm, asdf
-# and fnm are invisible to it. install.sh substitutes the directory holding the node it
-# verified.
-Environment=PATH=__NODE_BIN__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# Keep this search path in sync with the pnpm check in install.sh.
+Environment=PATH=__NODE_BIN__:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 TimeoutStartSec=30min
 
-# uv, which validates a pruned pyproject.toml, is found on this PATH only when installed in a
-# system directory or beside node; otherwise the settings file names it with "uvCommand". It runs
-# inside bubblewrap (bwrap), which must be on this PATH; NoNewPrivileges does not stop it.
+# Set uvCommand to an absolute path if uv is outside PATH. Its sandbox needs bwrap on PATH.
 
 # Looser than the watchdog because this one clones repositories and runs pnpm or uv, which need a
 # writable store and cache. It still cannot write anywhere in the home directory except those.

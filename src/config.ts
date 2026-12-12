@@ -59,9 +59,8 @@ export const DEFAULTS: Settings = {
   workspaceFile: "pnpm-workspace.yaml",
   workspaceFiles: {},
   /**
-   * The uv the prune runs to validate an edited pyproject.toml. A name is looked up on the unit's
-   * PATH, which install.sh limits to node's directory and the system directories, so a uv installed
-   * by a version manager needs its absolute path here.
+   * The uv the prune runs to validate an edited pyproject.toml. Use an absolute path if uv
+   * is outside the prune service's PATH.
    */
   uvCommand: "uv",
   /** Identity for commits the prune makes. Must be set before the prune will push. */
