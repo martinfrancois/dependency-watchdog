@@ -36,8 +36,10 @@ function attemptDirectory(incident: Incident): string {
 export async function executeCodex(incident: Incident, settings: RecoverySettings, run = command): Promise<unknown> {
   const executable = resolveExecutable(settings.codexCommand);
   if (!executable) throw new Error("Codex is unavailable on the worker PATH");
-  const dir = attemptDirectory(incident);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const attempt = attemptDirectory(incident);
+  mkdirSync(attempt, { recursive: true, mode: 0o700 });
+  // Codex rejects --output-last-message when a parent directory is a symlink.
+  const dir = realpathSync(attempt);
   const workspace = path.join(settings.workspaceRoot, incident.key);
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   const account = JSON.parse(await run("gh", ["api", "user"])) as { login: string };
