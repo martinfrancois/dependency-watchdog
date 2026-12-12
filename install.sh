@@ -29,16 +29,13 @@ command -v gh   >/dev/null || die "the GitHub CLI (gh) is not on PATH."
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth login"
 say "node $(node --version), gh authenticated"
 
-# The prune shells out to pnpm to validate an edited workspace file before pushing it, and refuses
-# to push when it cannot. A user systemd unit inherits a minimal PATH, so a node installed by mise,
-# nvm, asdf or fnm is not on it and neither is the pnpm beside it. Pin the units to the directory
-# holding the node just verified, so the unit runs the same toolchain as this shell.
-NODE_BIN="$(dirname "$(command -v node)")"
+# A version manager's shim can select a different Node in a temporary clone.
+NODE_BIN="$(dirname "$(node -p 'process.execPath')")"
 say "toolchain at $NODE_BIN"
-if ! PATH="$NODE_BIN:$PATH" command -v pnpm >/dev/null 2>&1; then
-  say "warning: pnpm is not beside node. The prune will refuse to push pnpm workspace files."
-  say "         If a watched repository uses pnpm, install it beside node. Node does not bundle"
-  say "         Corepack: npm install -g corepack, then corepack enable pnpm."
+# Check the prune unit's PATH outside the checkout, where the job runs pnpm.
+if ! (cd / && PATH="$NODE_BIN:$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin" pnpm --version >/dev/null 2>&1); then
+  say "warning: the prune service cannot run pnpm. Install it beside node or in ~/.local/bin"
+  say "         to validate pnpm workspace files."
 fi
 
 # The uv prune runs uv inside bubblewrap so code it is handed cannot reach these credentials, and
