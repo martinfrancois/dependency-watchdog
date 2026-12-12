@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { statePath } from "./config.ts";
 import { makeIncident, shouldQueue, type Incident } from "./recovery.ts";
@@ -47,10 +47,35 @@ export function resolveExecutable(command: string, searchPath = process.env.PATH
   }
   return null;
 }
+export function attemptDirectory(incident: Incident): string {
+  return path.join(recoveryDirectory(), incident.key, incident.createdAt.replaceAll(":", "-"));
+}
+
+// Retry on the next due alert only if every attempt failed before Codex began an investigation.
+function failedToOpenOutput(incident: Incident): boolean {
+  if (incident.status !== "blocked" || incident.result || !(incident.attempts > 0)) return false;
+  const dir = attemptDirectory(incident);
+  if (incident.error !== `Codex exited 1; private logs: ${dir}`) return false;
+  try {
+    for (let n = 1; n <= incident.attempts; n++) {
+      const log = path.join(dir, `codex-${n}`);
+      if (statSync(log + ".jsonl").size !== 0 || statSync(log + ".stderr").size > 4096) return false;
+      const error = readFileSync(log + ".stderr", "utf8").trim();
+      if (error !== `Error: Failed to open last message file "${dir}/result-${n}.json": Not a directory (os error 20)`) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function archive(incident: Incident): void {
+  writePrivate(path.join(recoveryDirectory(), incident.key, `history-${incident.updatedAt.replaceAll(":", "-")}.json`), incident);
+}
 export function enqueue(finding: Finding, settings: RecoverySettings): Incident {
   const incident = makeIncident(finding);
   const existing = readIncident(incident.key);
-  if (!shouldQueue(existing, finding)) return existing!;
+  if (existing && failedToOpenOutput(existing)) archive(existing);
+  else if (!shouldQueue(existing, finding)) return existing!;
   if (!resolveExecutable(settings.codexCommand)) {
     incident.status = "blocked";
     incident.error = "Codex is not installed or is not executable on the service PATH.";
@@ -68,7 +93,7 @@ export function rememberedRecoverySettings(): RecoverySettings {
 export function retryIncident(key: string): Incident {
   const incident = readIncident(key);
   if (!incident || incident.status !== "blocked") throw new Error("Retry requires a blocked incident key from --status");
-  writePrivate(path.join(recoveryDirectory(), key, `history-${incident.updatedAt.replaceAll(":", "-")}.json`), incident);
+  archive(incident);
   const next = makeIncident(incident.finding);
   saveIncident(next);
   return next;
