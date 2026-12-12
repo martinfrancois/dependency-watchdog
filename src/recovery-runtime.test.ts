@@ -32,11 +32,23 @@ test("durable queue deduplicates, records unavailable Codex, and preserves priva
   } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("Codex executes with a structured result and non-owner fork instructions", async () => {
-  const dir = mkdtempSync("/var/tmp/watchdog-codex-test-"); const prior = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = dir;
+test("Codex receives a real output path and non-owner fork instructions through a symlinked state home", async () => {
+  const dir = mkdtempSync("/var/tmp/watchdog-codex-test-");
+  const prior = process.env.XDG_STATE_HOME;
   try {
+    const alias = path.join(dir, "alias");
+    symlinkSync(dir, alias);
+    process.env.XDG_STATE_HOME = alias;
     const executable = path.join(dir, "codex");
-    writeFileSync(executable, `#!${process.execPath}\nconst fs=require('node:fs');let p='';process.stdin.on('data',d=>p+=d);process.stdin.on('end',()=>{fs.writeFileSync(process.argv[process.argv.indexOf('--output-last-message')+1],JSON.stringify(${JSON.stringify(result)}));process.stdout.write(JSON.stringify({prompt:p})+'\\n');});`, { mode: 0o700 });
+    writeFileSync(executable, `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const output = process.argv[process.argv.indexOf("--output-last-message") + 1];
+const parent = path.dirname(output);
+if (parent !== fs.realpathSync(parent)) process.exit(1);
+process.stdin.resume();
+process.stdin.on("end", () => fs.writeFileSync(output, JSON.stringify(${JSON.stringify(result)})));
+`, { mode: 0o700 });
     const settings = { ...DEFAULTS.recovery, codexCommand: executable, workspaceRoot: path.join(dir, "work"), watchdogRepo: "owner/watchdog", watchdogCheckout: path.join(dir, "deployed"), allowWatchdogMerge: true };
     const incident = makeIncident(finding); incident.attempts = 1;
     assert.deepEqual(await executeCodex(incident, settings, async (_c, args) => args.includes("user") ? '{"login":"contributor"}' : '{"owner":{"login":"owner"}}'), result);
