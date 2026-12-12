@@ -89,6 +89,11 @@ completed repair receives one result message; unchanged healthy scans do not sen
 messages. Review messages include PR links. Repeated findings reuse the same incident rather than
 launching another worker. The normal reminder interval still applies to persistent findings.
 
+After an upgrade, the next due alert retries an investigation if every attempt failed to open
+the Codex output file with `Not a directory (os error 20)` and recorded no events. The worker
+keeps the old record in the incident history and uses the latest finding. If any log is missing
+or an attempt started work, the incident stays blocked for manual review.
+
 ```bash
 node src/cli-recovery.ts --status
 journalctl --user -u dep-recovery.service -u dep-watchdog-rescue.service -n 100 -o cat

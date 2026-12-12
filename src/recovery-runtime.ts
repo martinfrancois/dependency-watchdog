@@ -6,7 +6,7 @@ import { ConfigDirUnset, loadSettings, loadSecrets } from "./config.ts";
 import { safeError } from "./diagnostics.ts";
 import { sendTelegram } from "./notify.ts";
 import { RESULT_SCHEMA, recoveryPrompt, statusMessage, type Incident, type RecoveryResult } from "./recovery.ts";
-import { enqueue, incidents, readIncident, recoveryDirectory, rememberRecoverySettings, rememberedRecoverySettings, resolveExecutable, saveIncident, retryIncident, saveDelivery } from "./recovery-store.ts";
+import { attemptDirectory, enqueue, incidents, readIncident, recoveryDirectory, rememberRecoverySettings, rememberedRecoverySettings, resolveExecutable, saveIncident, retryIncident, saveDelivery } from "./recovery-store.ts";
 import { processIncident } from "./recovery-worker.ts";
 import type { Finding, RecoverySettings } from "./types.ts";
 
@@ -29,9 +29,6 @@ export async function notifyIncident(incident: Incident, reminder = false): Prom
 export function queueWatchdogFailure(error: unknown, settings: RecoverySettings): Incident {
   return enqueue({ id: `watchdog-failure:${settings.watchdogRepo}`, kind: "dependency watchdog could not complete a run",
     repo: settings.watchdogRepo, url: `https://github.com/${settings.watchdogRepo}`, title: String(error instanceof Error ? error.message : error).replace(/https?:\/\/\S+/g, "<redacted-url>") }, settings);
-}
-function attemptDirectory(incident: Incident): string {
-  return path.join(recoveryDirectory(), incident.key, incident.createdAt.replaceAll(":", "-"));
 }
 export async function executeCodex(incident: Incident, settings: RecoverySettings, run = command): Promise<unknown> {
   const executable = resolveExecutable(settings.codexCommand);

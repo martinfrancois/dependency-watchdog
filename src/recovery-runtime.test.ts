@@ -32,6 +32,46 @@ test("durable queue deduplicates, records unavailable Codex, and preserves priva
   } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a fresh notification retries a blocked output path only when Codex never started work", () => {
+  const dir = mkdtempSync("/var/tmp/watchdog-retry-test-");
+  const prior = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = dir;
+  try {
+    const settings = { ...DEFAULTS.recovery, codexCommand: process.execPath };
+    const incident = enqueue(finding, settings);
+    const root = path.join(recoveryDirectory(), incident.key);
+    const logs = path.join(root, incident.createdAt.replaceAll(":", "-"));
+    mkdirSync(logs, { recursive: true });
+    incident.status = "blocked";
+    incident.attempts = 2;
+    incident.error = `Codex exited 1; private logs: ${logs}`;
+    saveIncident(incident);
+
+    const fresh = { ...finding, sha: "new" };
+    assert.equal(enqueue(fresh, settings).status, "blocked", "missing logs prove nothing");
+    for (const attempt of [1, 2]) {
+      writeFileSync(path.join(logs, `codex-${attempt}.jsonl`), "");
+      writeFileSync(path.join(logs, `codex-${attempt}.stderr`),
+        `Error: Failed to open last message file "${logs}/result-${attempt}.json": Not a directory (os error 20)\n`);
+    }
+    const first = path.join(logs, "codex-1.jsonl");
+    writeFileSync(first, '{"type":"thread.started"}\n');
+    assert.equal(enqueue(fresh, settings).status, "blocked", "an earlier attempt started work");
+    writeFileSync(first, "");
+
+    const next = enqueue(fresh, settings);
+    assert.equal(next.status, "queued");
+    assert.equal(next.finding.sha, "new");
+    assert.equal(next.attempts, 0);
+    assert.deepEqual(enqueue(fresh, settings), next);
+    const history = readdirSync(root).find(name => name.startsWith("history-"))!;
+    assert.deepEqual(JSON.parse(readFileSync(path.join(root, history), "utf8")), incident);
+  } finally {
+    if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Codex receives a real output path and non-owner fork instructions through a symlinked state home", async () => {
   const dir = mkdtempSync("/var/tmp/watchdog-codex-test-");
   const prior = process.env.XDG_STATE_HOME;
