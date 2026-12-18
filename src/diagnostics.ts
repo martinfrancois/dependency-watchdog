@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { automergePrsFailing, defaultBranchBroken, refreshMissing, securityPrsStuck, staleExclusions, defaultDeps, type Deps } from "./checks.ts";
+import type { Discovery } from "./discovery.ts";
 import type { Checks, CheckRun, Finding, Settings, State } from "./types.ts";
 
 type Evidence = { source: string; args: unknown[]; value: unknown };
@@ -10,7 +11,7 @@ type CheckRecord = {
 };
 export type Report = {
   schemaVersion: 1; sourceDigest: string; runId: string; startedAt: string; finishedAt: string;
-  complete: boolean; settings: Settings; checks: CheckRecord[]; findings: Finding[];
+  complete: boolean; settings: Settings; discovery: Discovery; checks: CheckRecord[]; findings: Finding[];
   decisions: { id: string; reason: "confirming" | "initial" | "reminder" | "cooldown" | "awaiting-prune"; nextEligibleAt?: string }[];
   notifications: Finding[]; resolved: string[]; nextState: State;
   delivery: Record<string, "sent" | "failed">;
@@ -23,8 +24,8 @@ export function safeError(error: unknown): string {
     .replace(/[\u0000-\u001f\u007f]/g, "");
 }
 
-/** Inspect every configured check. A failed observation is never a resolution. */
-export async function inspect(settings: Settings, original: State, deps: Deps = defaultDeps): Promise<Report> {
+/** Inspect every discovered repository. A failed observation is never a resolution. */
+export async function inspect(settings: Settings, discovery: Discovery, original: State, deps: Deps = defaultDeps): Promise<Report> {
   const now = Date.now();
   const state = structuredClone(original);
   const findings: Finding[] = [];
@@ -54,7 +55,7 @@ export async function inspect(settings: Settings, original: State, deps: Deps = 
       return defaultBranchBroken(r, { ...settings, defaultBranch: metadata.default_branch }, observed);
     },
   };
-  for (const repo of settings.repos) {
+  for (const repo of discovery.repos) {
     for (const check of Object.keys(implementations) as (keyof Checks)[]) {
       evidence = [];
       const start = Date.now();
@@ -102,9 +103,17 @@ export async function inspect(settings: Settings, original: State, deps: Deps = 
   for (const f of notifications) state.seen[f.id]!.notified = before.seen[f.id]?.notified ?? null;
   return {
     schemaVersion: 1, sourceDigest: sourceDigest(), runId: randomUUID(), startedAt: new Date(now).toISOString(), finishedAt: new Date().toISOString(),
-    complete: failedRepos.size === 0, settings, checks, findings, decisions, notifications,
+    complete: failedRepos.size === 0, settings, discovery, checks, findings, decisions, notifications,
     resolved: Object.keys(before.seen).filter((id) => !state.seen[id] && ![...failedRepos].some((repo) => id.includes(`${repo}#`) || id.endsWith(`:${repo}`) || id.includes(`${repo}:`))), nextState: state, delivery: {},
   };
+}
+
+/**
+ * The state after a run that observed nothing, such as one whose discovery failed: confirmed
+ * incidents stay, and an unconfirmed sighting has to be seen in two fresh runs again.
+ */
+export function forgetUnconfirmed(state: State): State {
+  return { ...state, seen: Object.fromEntries(Object.entries(state.seen).filter(([, seen]) => seen.notified !== null)) };
 }
 
 /** Checkpoint each delivered message so a later send failure does not repeat earlier messages. */

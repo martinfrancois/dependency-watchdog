@@ -5,6 +5,7 @@ import {
   checkStatus,
   fileContents,
   gh,
+  graphql,
   isBillingBlocked,
   hasLockfile,
   openPullRequests,
@@ -174,6 +175,18 @@ describe("gh", () => {
     assert.equal(f.calls(), 3);
   });
 
+  test("retries a GraphQL gateway timeout, which gh reports without a status text", async () => {
+    const f = failing("gh: HTTP 502");
+    assert.deepEqual(await gh("graphql", { runner: f.runner, retryDelayMs: 0 }), { ok: true });
+    assert.equal(f.calls(), 2);
+  });
+
+  test("passes fields as raw strings, so a value is never converted", async () => {
+    const { calls, runner } = capture("{}");
+    await gh("graphql", { fields: { owner: "123", query: "query { viewer { login } }" }, runner });
+    assert.deepEqual(calls[0], ["api", "graphql", "--cache", "0", "-f", "owner=123", "-f", "query=query { viewer { login } }"]);
+  });
+
   test("gives up after three server errors", async () => {
     const f = failing(...Array(3).fill("gh: Server Error (HTTP 502)"));
     await assert.rejects(gh("x", { runner: f.runner, retryDelayMs: 0 }), /HTTP 502/);
@@ -193,6 +206,21 @@ describe("gh", () => {
     const started = Date.now();
     await gh("x", { runner: f.runner, retryDelayMs: 20 });
     assert.ok(Date.now() - started >= 55, "20 ms, then 40 ms");
+  });
+});
+
+describe("graphql", () => {
+  const answering = (reply: unknown) => async () => ({ stdout: JSON.stringify(reply) });
+
+  test("returns one page, or every page when paginating", async () => {
+    assert.deepEqual(await graphql("q", {}, { runner: answering({ data: { a: 1 } }) }), [{ data: { a: 1 } }]);
+    const pages = [{ data: { a: 1 } }, { data: { a: 2 } }];
+    assert.deepEqual(await graphql("q", {}, { paginate: true, runner: answering(pages) }), pages);
+  });
+
+  test("never treats a reply with errors or without data as an answer", async () => {
+    await assert.rejects(graphql("q", {}, { runner: answering({ data: { a: null }, errors: [{ message: "NOT_FOUND" }] }) }), /GraphQL: NOT_FOUND/);
+    await assert.rejects(graphql("q", {}, { runner: answering({}) }), /GraphQL: no data/);
   });
 });
 

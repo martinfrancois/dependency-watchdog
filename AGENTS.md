@@ -31,12 +31,14 @@ Run this from the checkout with the change staged, and read every hit before dec
 
 ```bash
 git diff --cached | grep -n -E "/home/|/var/lib/|/opt/[a-z]|$(hostname)|[0-9]{9,}|hc-ping|api\.telegram"
-cfg="${XDG_CONFIG_HOME:-$HOME/.config}/dep-watchdog/config.json"
-git diff --cached | grep -n -F -f <(node -p 'require(process.argv[1]).repos.join("\n")' "$cfg" | grep -v -F "$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')")
+run="${XDG_STATE_HOME:-$HOME/.local/state}/dep-watchdog/last-run.json"
+repos="$(node -p 'require(process.argv[1]).discovery.repos.join("\n")' "$run")" &&
+  git diff --cached | grep -n -F -f <(printf '%s\n' "$repos" | grep -v -x -F -e "$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')" -e '')
 ```
 
 The first line catches absolute paths, the host name, chat or run identifiers, and notifier URLs.
-The second catches every repository the private config monitors, except this one. Run the same
+The second catches every repository the last watchdog run watched, except this one, and stops with
+an error when there is no run report to read the list from. Run the same
 two greps over the text of a PR description, issue or review comment before posting it. Fixtures
 use `o/r`, `owner/repo` and `example.test`; unit files use `__REPO_DIR__`; documentation uses
 the placeholders in `config.example.json`. Anything that only makes sense on the maintainer's
@@ -84,6 +86,17 @@ Shallow clones are for reading files. Clone fully for anything that reads histor
 To undo a bad push, prefer `git checkout <last-good-sha> -- .` followed by a normal commit. It is
 additive, needs no force push, and leaves the record intact. Force-pushing to erase history is a
 decision for the repository owner, not a cleanup step to take unilaterally.
+
+### Repositories are discovered, not listed
+
+The jobs watch every repository of the configured `owners` that is neither archived nor a fork and
+has a Renovate configuration, minus `exclude`. Do not bring back a hand-kept list beside it: the
+list this replaced still named an archived repository while more than forty configured ones were
+missing from it.
+
+Discovery must fail the run when any lookup fails or returns less than GitHub counts. A shorter
+list looks like a smaller estate, and the repositories that fell out are never checked again. Keep
+"has no configuration" and "could not be read" apart for the same reason.
 
 ### Adding a check is a cost, not a feature
 

@@ -1,13 +1,16 @@
 {
   "$comment": [
     "Copy to $XDG_CONFIG_HOME/dep-watchdog/config.json (usually ~/.config/dep-watchdog/config.json).",
-    "Only 'repos' is required. Everything else has a default; the values below are the defaults,",
-    "shown so you can see what you are changing."
+    "Nothing is required. The values below are the defaults, shown so you can see what you are",
+    "changing. A key not listed here is an error, so a renamed setting cannot silently stop applying."
   ],
-  "repos": [
-    "your-org/your-repo",
-    "your-org/another-repo"
+  "$comment_owners": [
+    "Accounts whose repositories are watched and whose notifications the sweep clears. Empty means",
+    "the account gh is logged in as. Every repository they own that is neither archived nor a fork",
+    "and has a Renovate configuration is watched, except those listed under exclude as owner/name."
   ],
+  "owners": [],
+  "exclude": [],
   "workspaceFile": "pnpm-workspace.yaml",
   "workspaceFiles": {
     "$comment": "Per-repo overrides: a pnpm workspace file not at the root, or a uv pyproject.toml.",
@@ -39,14 +42,9 @@
   "securityLabels": [
     "security"
   ],
-  "$comment_notifications": [
-    "Accounts whose repositories the notification sweep clears threads in. Empty means the account",
-    "gh is logged in as. Add an organisation you own to include its repositories."
-  ],
-  "notificationOwners": [],
   "$comment_notification_clear_all": [
     "Repositories, as owner/name, where the sweep clears every thread, mentions and review requests",
-    "included. It ignores one outside the notification owners. Use the current name after a rename."
+    "included. It ignores one outside the owners. Use the current name after a rename."
   ],
   "notificationClearAllRepos": [],
   "$comment_checks": [

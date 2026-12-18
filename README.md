@@ -74,8 +74,19 @@ $EDITOR ~/.config/dep-watchdog/config.json
 The jobs read the directory from that variable only and refuse to start without it. `install.sh`
 writes it into the units, defaulting to the path above.
 
-Only `repos` is required. Repositories are listed rather than discovered from an account, so that a
-rename or transfer surfaces as a failing lookup instead of silently dropping out of coverage.
+Nothing is required. The jobs find the repositories to watch on every run: each repository owned
+by an account in `owners` (the account `gh` is logged in as when that list is empty) that is neither
+archived nor a fork, a security advisory's temporary private fork included, and holds a Renovate
+configuration where Renovate looks for one: `renovate.json`, `renovate.jsonc` or `renovate.json5`
+at the root or under `.github/` or `.gitlab/`, `.renovaterc`, `.renovaterc.json`,
+`.renovaterc.jsonc`, `.renovaterc.json5`, or a `renovate` key in `package.json`. List repositories
+to leave out under `exclude` as `owner/name`.
+
+A failed or incomplete lookup fails the run instead of watching fewer repositories, so coverage
+never shrinks without a failed heartbeat. A repository still leaves coverage when it is archived,
+transferred to another account or loses its Renovate configuration. `node src/cli-watchdog.ts
+--dry-run` prints the repositories it would watch, and each run report records them under
+`discovery`. Discovery takes a few GraphQL requests per run, not one per repository.
 
 For monorepos, point `workspaceFiles` at wherever the pnpm settings actually live. For a uv
 repository, point it at `pyproject.toml`; a path ending in that name switches the repository to the uv
@@ -391,7 +402,7 @@ event type (issues, pull requests, releases), never by author, so you cannot mut
 without also muting pull requests from people.
 
 The sweep runs every minute. It only touches repositories owned by the accounts in
-`notificationOwners` in `config.json`, or by the account `gh` is logged in as when that list is
+`owners` in `config.json`, or by the account `gh` is logged in as when that list is
 empty. Every thread in any other repository stays, Renovate's included. In the owners' repositories
 it marks these threads done:
 
@@ -414,7 +425,7 @@ work as your account, so their mentions and review requests are the agents' own.
 `notificationClearAllRepos` in `config.json` as `owner/name`, for example
 `["your-org/your-repo"]`, and the sweep marks every thread in them done, whatever its type or
 reason, without looking up the pull request, release or comments behind it. The sweep ignores a
-listed repository outside the `notificationOwners`, or outside your own account when that list is
+listed repository outside the `owners`, or outside your own account when that list is
 empty. A repository that does not exist yet can be listed in advance.
 GitHub reports a renamed repository's threads under its new name, so the list needs the current
 name. To stop clearing a repository, remove it from the list; the threads already cleared stay

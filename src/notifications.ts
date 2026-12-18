@@ -466,7 +466,7 @@ export async function markDone(id: string, runner: Runner = defaultRunner): Prom
  */
 export async function runSweep(argv = process.argv): Promise<void> {
   const dryRun = argv.includes("--dry-run");
-  const { notificationOwners: owners, notificationClearAllRepos: clearAll } = loadSettings();
+  const { owners, notificationClearAllRepos: clearAll } = loadSettings();
   const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll });
   if (!dryRun) saveSweepState(report.state);
   if (report.errors.length > 0) throw new Error(`${report.errors.length} lookups failed:\n${report.errors.join("\n")}`);

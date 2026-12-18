@@ -44,7 +44,7 @@ if ! command -v bwrap >/dev/null 2>&1; then
   say "warning: bubblewrap (bwrap) is not installed. The prune will refuse to prune uv projects."
 fi
 
-[ -f "$SETTINGS" ] || die "No $SETTINGS. Copy config.example.json there and list your repositories."
+[ -f "$SETTINGS" ] || die "No $SETTINGS. Copy config.example.json there."
 [ -f "$SECRETS" ]  || die "No $SECRETS. Copy config.env.example there and fill it in."
 # Only actual assignments count. The example file explains the word PLACEHOLDER in a comment, and
 # matching that comment would refuse a correctly filled file.

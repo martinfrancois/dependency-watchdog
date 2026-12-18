@@ -19,7 +19,8 @@ export const defaultRunner: Runner = (cmd, args) => execFileAsync(cmd, args, GH_
 /**
  * Attempts for a call GitHub answers with a server error. Fired in a burst, the actions job lookups
  * drew a 502 on two or three of them in every full run, while the same calls made one at a time all
- * succeeded. Every call through gh() is a GET, so repeating one is safe.
+ * succeeded. Every call through gh() reads, as a GET or as a GraphQL query, which gh sends as a
+ * POST, so repeating one is safe.
  */
 const ATTEMPTS = 3;
 
@@ -38,18 +39,21 @@ export async function gh<T = unknown>(
   endpoint: string,
   {
     paginate = false,
+    fields = {},
     runner = defaultRunner,
     retryDelayMs = 1000,
-  }: { paginate?: boolean; runner?: Runner; retryDelayMs?: number } = {},
+  }: { paginate?: boolean; fields?: Record<string, string>; runner?: Runner; retryDelayMs?: number } = {},
 ): Promise<T> {
   const args = ["api", endpoint, "--cache", "0"];
+  for (const [key, value] of Object.entries(fields)) args.push("-f", `${key}=${value}`);
   if (paginate) args.push("--paginate", "--slurp");
   for (let attempt = 1; ; attempt++) {
     let stdout: string;
     try {
       ({ stdout } = await runner("gh", args));
     } catch (error) {
-      if (attempt >= ATTEMPTS || !/\(HTTP 5\d\d\)/.test((error as Error).message)) throw error;
+      // REST errors read "Server Error (HTTP 502)", a GraphQL gateway timeout only "HTTP 502".
+      if (attempt >= ATTEMPTS || !/\bHTTP 5\d\d\b/.test((error as Error).message)) throw error;
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs * attempt));
       continue;
     }
@@ -57,6 +61,29 @@ export async function gh<T = unknown>(
     // --slurp wraps each page in an array; flatten so callers see one list.
     return (paginate && Array.isArray(parsed) ? parsed.flat() : parsed) as T;
   }
+}
+
+/**
+ * Run a GraphQL query and return its pages, one unless `paginate` is set. A paginated query takes
+ * `$endCursor` and selects `pageInfo { hasNextPage endCursor }`, which gh follows.
+ *
+ * gh already exits non-zero when a reply carries errors, partial data included. The check here
+ * keeps a reply with errors from ever reading as an answer.
+ */
+export async function graphql<T>(
+  query: string,
+  variables: Record<string, string> = {},
+  { paginate = false, runner = defaultRunner }: { paginate?: boolean; runner?: Runner } = {},
+): Promise<{ data: T }[]> {
+  type Reply = { data?: T; errors?: { message: string }[] };
+  const reply = await gh<Reply | Reply[]>("graphql", { paginate, fields: { ...variables, query }, runner });
+  const pages = Array.isArray(reply) ? reply : [reply];
+  for (const page of pages) {
+    if (page.errors?.length || !page.data) {
+      throw new Error(`GraphQL: ${page.errors?.map((e) => e.message).join("; ") ?? "no data"}`);
+    }
+  }
+  return pages as { data: T }[];
 }
 
 /** Fetch a file's decoded contents, or null when it does not exist on that ref. */

@@ -293,8 +293,13 @@ test("JSON inspection and failed dry runs do not write state or contact notifier
   const dir = mkdtempSync("/var/tmp/watchdog-cli-test-");
   try {
     mkdirSync(path.join(dir, "config"));
-    writeFileSync(path.join(dir, "config", "config.json"), JSON.stringify({ repos: ["o/r"], checks: { securityPrs: false, failingPrs: false, lockfileRefresh: false, staleExclusions: false, defaultBranchBroken: false } }));
-    const env = { ...process.env, DEP_WATCHDOG_CONFIG_DIR: path.join(dir, "config"), XDG_STATE_HOME: path.join(dir, "state"), HEALTHCHECKS_PING_URL: "invalid-url" };
+    writeFileSync(path.join(dir, "config", "config.json"), JSON.stringify({ owners: ["o"], checks: { securityPrs: false, failingPrs: false, lockfileRefresh: false, staleExclusions: false, defaultBranchBroken: false } }));
+    // Discovery shells out to gh. This one owns o/r, configured for Renovate, and nothing else.
+    mkdirSync(path.join(dir, "bin"));
+    const listing = [{ data: { repositoryOwner: { repositories: { totalCount: 1, nodes: [{ nameWithOwner: "o/r", isArchived: false, isFork: false, isPrivate: false }] } } } }];
+    const contents = { data: { r0: { nameWithOwner: "o/r", isEmpty: false, root: { entries: [{ name: "renovate.json", type: "blob" }] }, github: null, gitlab: null, pkg: null } } };
+    writeFileSync(path.join(dir, "bin", "gh"), `#!/bin/sh\ncase "$*" in *repositoryOwner*) echo '${JSON.stringify(listing)}' ;; *) echo '${JSON.stringify(contents)}' ;; esac\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: `${path.join(dir, "bin")}:${process.env.PATH}`, DEP_WATCHDOG_CONFIG_DIR: path.join(dir, "config"), XDG_STATE_HOME: path.join(dir, "state"), HEALTHCHECKS_PING_URL: "invalid-url" };
     const run = promisify(execFile);
     const fetchMarker = path.join(dir, "fetch-called");
     const preload = path.join(dir, "observe-fetch.mjs");
@@ -302,6 +307,7 @@ test("JSON inspection and failed dry runs do not write state or contact notifier
     const result = await run(process.execPath, ["--import", preload, "src/cli-watchdog.ts", "--json"], { env });
     const report = JSON.parse(result.stdout);
     assert.equal(report.complete, true);
+    assert.deepEqual(report.discovery, { owners: ["o"], repos: ["o/r"], excluded: [] });
     assert.equal(report.checks.length, 5);
     assert.equal(report.sourceDigest.length, 64);
     assert.equal(existsSync(path.join(dir, "state")), false);
@@ -327,7 +333,7 @@ test("writes parseable watchdog and prune reports and rejects malformed state sh
   const dir = mkdtempSync("/var/tmp/watchdog-report-test-");
   process.env.XDG_STATE_HOME = dir;
   try {
-    const report = await inspect({ ...DEFAULTS, repos: [] }, { seen: {} });
+    const report = await inspect(DEFAULTS, { owners: [], repos: [], excluded: [] }, { seen: {} });
     saveReport(report);
     const saved = JSON.parse(readFileSync(path.join(dir, "dep-watchdog", "last-run.json"), "utf8"));
     assert.equal(saved.runId, report.runId);

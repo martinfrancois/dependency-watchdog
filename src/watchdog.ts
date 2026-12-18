@@ -3,7 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import path from "node:path";
 
 import { ConfigDirUnset, loadSecrets, loadSettings, statePath } from "./config.ts";
-import { inspect, deliver, safeError, type Report } from "./diagnostics.ts";
+import { inspect, deliver, forgetUnconfirmed, safeError, type Report } from "./diagnostics.ts";
+import { discoverRepos } from "./discovery.ts";
 import { pingHealthchecks, sendTelegram } from "./notify.ts";
 import { enqueue, rememberRecoverySettings } from "./recovery-store.ts";
 import { notifyIncident, queueWatchdogFailure, reconcileIncidents } from "./recovery-runtime.ts";
@@ -126,10 +127,18 @@ export function saveReport(report: Report): void {
 export async function runWatchdog(): Promise<void> {
   const settings = loadSettings();
   const readOnly = isReadOnly();
-  const report = await inspect(settings, loadState());
+  const state = loadState();
+  const discovery = await discoverRepos(settings).catch((error: unknown) => {
+    if (!readOnly) saveState(forgetUnconfirmed(state));
+    throw error;
+  });
+  const report = await inspect(settings, discovery, state);
   if (readOnly) {
     if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
     else {
+      const { owners, repos, excluded } = report.discovery;
+      console.log(`watching ${repos.length} repositories of ${owners.join(", ")}: ${repos.join(", ")}`);
+      if (excluded.length) console.log(`excluded: ${excluded.join(", ")}`);
       console.log(`findings: ${report.findings.length}, would notify: ${report.notifications.length}`);
       for (const finding of report.findings) {
         const decision = report.decisions.find((d) => d.id === finding.id)!;
@@ -146,6 +155,7 @@ export async function runWatchdog(): Promise<void> {
   const recover = settings.recovery.enabled && process.env.DEP_WATCHDOG_RECOVERY !== "1";
   if (recover) rememberRecoverySettings(settings.recovery);
   saveReport(report);
+  console.log(JSON.stringify({ event: "discovery", runId: report.runId, ...report.discovery }));
   for (const check of report.checks) console.log(JSON.stringify({ event: "check", runId: report.runId, ...check }));
   for (const finding of report.findings) console.log(JSON.stringify({ event: "finding", runId: report.runId, finding, decision: report.decisions.find((d) => d.id === finding.id) }));
   // Before delivery: a notifier outage stops delivery early, and closing incidents must not wait on it.

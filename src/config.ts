@@ -45,7 +45,13 @@ export function statePath(): string {
  * becomes something you swipe away.
  */
 export const DEFAULTS: Settings = {
-  repos: [],
+  /**
+   * Accounts, users or organisations, whose repositories are watched and whose notification
+   * threads the sweep clears. Empty means the account gh is logged in as.
+   */
+  owners: [],
+  /** Repositories, as "owner/name", not to watch although they have a Renovate configuration. */
+  exclude: [],
   recovery: {
     enabled: false, codexCommand: "codex", watchdogRepo: "", watchdogCheckout: "",
     workspaceRoot: "/var/tmp/dep-watchdog-recovery", timeoutMinutes: 90, maxAttempts: 2,
@@ -85,13 +91,8 @@ export const DEFAULTS: Settings = {
   /** Labels Renovate puts on security pull requests. Any match counts. */
   securityLabels: ["security"],
   /**
-   * Accounts whose repositories the notification sweep clears threads in. Empty means the
-   * authenticated account only. Threads in every other repository are left alone.
-   */
-  notificationOwners: [],
-  /**
    * Repositories, as "owner/name", in which the notification sweep clears every thread, mentions
-   * and review requests included. The sweep ignores one outside the notification owners.
+   * and review requests included. The sweep ignores one outside the owners.
    */
   notificationClearAllRepos: [],
   /**
@@ -117,19 +118,28 @@ function readJsonIfPresent(file: string): unknown {
   }
 }
 
+const REPO_NAME = /^[^/\s]+\/[^/\s]+$/;
+const isRepoList = (value: unknown) =>
+  Array.isArray(value) && value.every((r) => typeof r === "string" && REPO_NAME.test(r));
+
 /**
- * Non-secret settings: which repositories to watch, thresholds, commit identity.
+ * Non-secret settings: whose repositories to watch, thresholds, commit identity.
  *
- * Repositories are listed rather than discovered from an account, so that a rename or a transfer
- * is noticed as a failing lookup instead of silently dropping out of coverage.
+ * The repositories themselves are discovered on every run (see discovery.ts), so a new repository
+ * is covered as soon as it has a Renovate configuration. A key this version does not know is an
+ * error rather than ignored, so a setting that was renamed or removed cannot silently stop
+ * applying. Keys starting with "$" are comments.
  */
 export function loadSettings(): Settings {
   const file = settingsPath();
   const user = readJsonIfPresent(file) as Partial<Settings> | null;
-  if (!user) {
-    throw new Error(
-      `No settings at ${file}. Copy config.example.json there and list your repositories.`,
-    );
+  if (user === null) {
+    throw new Error(`No settings at ${file}. Copy config.example.json there.`);
+  }
+  if (typeof user !== "object" || Array.isArray(user)) throw new Error(`${file} must hold a JSON object`);
+  const unknown = Object.keys(user).filter((key) => !key.startsWith("$") && !Object.hasOwn(DEFAULTS, key));
+  if (unknown.length) {
+    throw new Error(`${file}: unknown settings ${unknown.join(", ")}; see config.example.json`);
   }
 
   const settings = {
@@ -141,22 +151,12 @@ export function loadSettings(): Settings {
     checks: { ...DEFAULTS.checks, ...(user.checks ?? {}) },
   };
 
-  if (!Array.isArray(settings.repos) || settings.repos.length === 0) {
-    throw new Error(`${file} lists no repositories under "repos".`);
+  if (!Array.isArray(settings.owners)
+    || settings.owners.some((o) => typeof o !== "string" || !/^[A-Za-z0-9-]+$/.test(o))) {
+    throw new Error(`${file}: "owners" must list GitHub account names`);
   }
-  const malformed = settings.repos.filter((r) => !/^[^/\s]+\/[^/\s]+$/.test(r));
-  if (malformed.length) {
-    throw new Error(
-      `${file}: these are not "owner/name": ${malformed.join(", ")}`,
-    );
-  }
-  if (!Array.isArray(settings.notificationOwners)
-    || settings.notificationOwners.some((o) => typeof o !== "string" || !/^[A-Za-z0-9-]+$/.test(o))) {
-    throw new Error(`${file}: "notificationOwners" must list GitHub account names`);
-  }
-  if (!Array.isArray(settings.notificationClearAllRepos)
-    || settings.notificationClearAllRepos.some((r) => typeof r !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(r))) {
-    throw new Error(`${file}: "notificationClearAllRepos" must list repositories as "owner/name"`);
+  for (const key of ["exclude", "notificationClearAllRepos"] as const) {
+    if (!isRepoList(settings[key])) throw new Error(`${file}: "${key}" must list repositories as "owner/name"`);
   }
   if (typeof settings.recovery.enabled !== "boolean" || typeof settings.recovery.allowWatchdogMerge !== "boolean") {
     throw new Error("Recovery enabled and allowWatchdogMerge must be booleans");
@@ -173,9 +173,14 @@ export function loadSettings(): Settings {
   return settings;
 }
 
-/** Where a given repository keeps its release-age exclusions. */
+/**
+ * Where a given repository keeps its release-age exclusions. Discovery reports GitHub's spelling of
+ * a name, which an override written in another case must still match.
+ */
 export function workspaceFileFor(settings: Settings, repo: string): string {
-  return settings.workspaceFiles[repo] ?? settings.workspaceFile;
+  const otherCase = () =>
+    Object.entries(settings.workspaceFiles).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1];
+  return settings.workspaceFiles[repo] ?? otherCase() ?? settings.workspaceFile;
 }
 
 /**
