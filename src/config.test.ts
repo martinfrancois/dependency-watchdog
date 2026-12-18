@@ -1,6 +1,6 @@
 import test, { afterEach, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -25,12 +25,11 @@ afterEach(() => {
 });
 
 describe("loadSettings", () => {
-  test("applies defaults around the repositories you list", () => {
-    const m = loadWith({
-      "config.json": JSON.stringify({ repos: ["o/r"] }),
-    });
+  test("applies defaults to an empty settings file", () => {
+    const m = loadWith({ "config.json": "{}" });
     const s = m.loadSettings();
-    assert.deepEqual(s.repos, ["o/r"]);
+    assert.deepEqual(s.owners, []);
+    assert.deepEqual(s.exclude, []);
     assert.equal(s.workspaceFile, "pnpm-workspace.yaml");
     assert.equal(s.thresholds.securityPrHours, 48);
     assert.equal(s.checks.lockfileRefresh, true);
@@ -40,7 +39,6 @@ describe("loadSettings", () => {
     // A user overriding one threshold must not silently lose the others.
     const m = loadWith({
       "config.json": JSON.stringify({
-        repos: ["o/r"],
         thresholds: { securityPrHours: 6 },
       }),
     });
@@ -52,7 +50,6 @@ describe("loadSettings", () => {
   test("merges checks so one can be disabled without listing the rest", () => {
     const m = loadWith({
       "config.json": JSON.stringify({
-        repos: ["o/r"],
         checks: { lockfileRefresh: false },
       }),
     });
@@ -75,46 +72,66 @@ describe("loadSettings", () => {
     assert.throws(() => m.loadSettings(), /Copy config.example.json/);
   });
 
-  test("rejects an empty repository list", () => {
-    const m = loadWith({ "config.json": JSON.stringify({ repos: [] }) });
-    assert.throws(() => m.loadSettings(), /lists no repositories/);
+  test("rejects a setting it does not know, so a removed one cannot silently stop applying", () => {
+    // A hand-kept "repos" list would otherwise look honoured while discovery decides alone.
+    for (const removed of [{ repos: ["o/r"] }, { notificationOwners: ["me"] }, { exlcude: ["o/r"] /* a typo */ }]) {
+      const m = loadWith({ "config.json": JSON.stringify(removed) });
+      assert.throws(() => m.loadSettings(), new RegExp(`unknown settings ${Object.keys(removed)[0]}`));
+    }
   });
 
-  test("rejects names that are not owner\\/name", () => {
-    const m = loadWith({
-      "config.json": JSON.stringify({ repos: ["o/r", "bare"] }),
-    });
-    assert.throws(() => m.loadSettings(), /not "owner\/name": bare/);
+  test("loads config.example.json, so the example never shows a setting the jobs reject", () => {
+    const m = loadWith({ "config.json": readFileSync(new URL("../config.example.json", import.meta.url), "utf8") });
+    assert.deepEqual(m.loadSettings().owners, []);
   });
 
-  test("defaults the notification owners to none, meaning the reader's account", () => {
-    assert.deepEqual(loadWith({ "config.json": JSON.stringify({ repos: ["o/r"] }) }).loadSettings().notificationOwners, []);
-    const listed = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationOwners: ["me", "my-org"] }) });
-    assert.deepEqual(listed.loadSettings().notificationOwners, ["me", "my-org"]);
+  test("rejects settings that are not an object, and inherited names", () => {
+    for (const body of ["[]", "true", "42"]) {
+      assert.throws(() => loadWith({ "config.json": body }).loadSettings(), /must hold a JSON object/);
+    }
+    assert.throws(() => loadWith({ "config.json": '{"constructor":1}' }).loadSettings(), /unknown settings constructor/);
   });
 
-  test("rejects notification owners that are not account names", () => {
-    for (const notificationOwners of ["me", ["me/repo"], [""], [42]]) {
-      const m = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationOwners }) });
-      assert.throws(() => m.loadSettings(), /notificationOwners/);
+  test("accepts comment keys", () => {
+    const m = loadWith({ "config.json": JSON.stringify({ $comment: ["note"], $comment_owners: "x" }) });
+    assert.deepEqual(m.loadSettings().owners, []);
+  });
+
+  test("keeps the owners and repositories to exclude", () => {
+    const listed = loadWith({ "config.json": JSON.stringify({ owners: ["me", "my-org"], exclude: ["me/old"] }) });
+    assert.deepEqual(listed.loadSettings().owners, ["me", "my-org"]);
+    assert.deepEqual(listed.loadSettings().exclude, ["me/old"]);
+  });
+
+  test("rejects owners that are not account names", () => {
+    for (const owners of ["me", ["me/repo"], [""], [42]]) {
+      const m = loadWith({ "config.json": JSON.stringify({ owners }) });
+      assert.throws(() => m.loadSettings(), /"owners"/);
+    }
+  });
+
+  test("rejects repositories to exclude that are not owner/name", () => {
+    for (const exclude of ["o/r", ["o"], ["o/r/x"], [" o/r"], [42]]) {
+      const m = loadWith({ "config.json": JSON.stringify({ exclude }) });
+      assert.throws(() => m.loadSettings(), /"exclude"/);
     }
   });
 
   test("defaults the repositories to clear entirely to none", () => {
-    assert.deepEqual(loadWith({ "config.json": JSON.stringify({ repos: ["o/r"] }) }).loadSettings().notificationClearAllRepos, []);
-    const listed = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationClearAllRepos: ["o/r", "o_x/r.io"] }) });
+    assert.deepEqual(loadWith({ "config.json": "{}" }).loadSettings().notificationClearAllRepos, []);
+    const listed = loadWith({ "config.json": JSON.stringify({ notificationClearAllRepos: ["o/r", "o_x/r.io"] }) });
     assert.deepEqual(listed.loadSettings().notificationClearAllRepos, ["o/r", "o_x/r.io"]);
   });
 
   test("rejects repositories to clear entirely that are not owner/name", () => {
     for (const notificationClearAllRepos of ["o/r", ["o"], ["o/r/x"], [" o/r"], [42]]) {
-      const m = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], notificationClearAllRepos }) });
+      const m = loadWith({ "config.json": JSON.stringify({ notificationClearAllRepos }) });
       assert.throws(() => m.loadSettings(), /notificationClearAllRepos/);
     }
   });
 
   test("reports the position of malformed JSON", () => {
-    const m = loadWith({ "config.json": '{"repos":[' });
+    const m = loadWith({ "config.json": '{"owners":[' });
     assert.throws(() => m.loadSettings(), /is not valid JSON/);
   });
 });
@@ -123,13 +140,19 @@ describe("workspaceFileFor", () => {
   test("prefers a per-repo override, falling back to the default", () => {
     const m = loadWith({
       "config.json": JSON.stringify({
-        repos: ["o/mono", "o/plain"],
         workspaceFiles: { "o/mono": "frontend/pnpm-workspace.yaml" },
       }),
     });
     const s = m.loadSettings();
     assert.equal(m.workspaceFileFor(s, "o/mono"), "frontend/pnpm-workspace.yaml");
     assert.equal(m.workspaceFileFor(s, "o/plain"), "pnpm-workspace.yaml");
+  });
+
+  test("matches an override written in another case, as discovery reports GitHub's spelling", () => {
+    const m = loadWith({ "config.json": JSON.stringify({ workspaceFiles: { "org/service": "web/pnpm-workspace.yaml" } }) });
+    assert.equal(m.workspaceFileFor(m.loadSettings(), "Org/Service"), "web/pnpm-workspace.yaml");
+    const both = loadWith({ "config.json": JSON.stringify({ workspaceFiles: { "o/r": "old.yaml", "O/R": "new.yaml" } }) });
+    assert.equal(both.workspaceFileFor(both.loadSettings(), "O/R"), "new.yaml", "the exact spelling wins");
   });
 });
 
@@ -179,9 +202,9 @@ describe("loadSecrets", () => {
 test("recovery requires explicit boolean permission and bounded worker settings", () => {
   const recovery = { ...cfg.DEFAULTS.recovery, enabled: true, watchdogRepo: "o/watchdog", watchdogCheckout: "/opt/watchdog" };
   for (const change of [{ enabled: "false" }, { allowWatchdogMerge: "false" }, { maxAttempts: 0 }, { timeoutMinutes: 241 }, { watchdogCheckout: "relative" }]) {
-    const m = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], recovery: { ...recovery, ...change } }) });
+    const m = loadWith({ "config.json": JSON.stringify({ recovery: { ...recovery, ...change } }) });
     assert.throws(() => m.loadSettings(), /Recovery|Invalid recovery/);
   }
-  const m = loadWith({ "config.json": JSON.stringify({ repos: ["o/r"], recovery }) });
+  const m = loadWith({ "config.json": JSON.stringify({ recovery }) });
   assert.equal(m.loadSettings().recovery.allowWatchdogMerge, false);
 });

@@ -29,7 +29,10 @@ export type RecoverySettings = {
 };
 
 export type Settings = {
-  repos: string[];
+  /** Accounts whose repositories are watched and whose notifications are swept. Empty means gh's account. */
+  owners: string[];
+  /** Repositories, as "owner/name", left out of watching although they have a Renovate configuration. */
+  exclude: string[];
   recovery: RecoverySettings;
   workspaceFile: string;
   workspaceFiles: Record<string, string>;
@@ -40,7 +43,6 @@ export type Settings = {
   thresholds: Thresholds;
   securityLabels: string[];
   checks: Checks;
-  notificationOwners: string[];
   notificationClearAllRepos: string[];
 };
 

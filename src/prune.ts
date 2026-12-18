@@ -11,6 +11,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { loadSettings, workspaceFileFor, statePath } from "./config.ts";
+import { discoverRepos } from "./discovery.ts";
 import type { Settings } from "./types.ts";
 import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, publishedAt } from "./checks.ts";
 import {
@@ -540,7 +541,7 @@ export async function runPrune(): Promise<void> {
     );
   }
   const results: PruneResult[] = [];
-  for (const repo of settings.repos) {
+  for (const repo of (await discoverRepos(settings)).repos) {
     try {
       results.push(await pruneRepo(repo, settings));
     } catch (error) {

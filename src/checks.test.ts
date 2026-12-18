@@ -17,7 +17,8 @@ import { inspect } from "./diagnostics.ts";
 import { selectMatured } from "./prune.ts";
 import type { CheckRun, Commit, PullRequest, Settings } from "./types.ts";
 
-const settings: Settings = { ...DEFAULTS, repos: ["o/r"] };
+const settings: Settings = DEFAULTS;
+const discovery = { owners: ["o"], repos: ["o/r"], excluded: [] };
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -237,7 +238,7 @@ describe("staleExclusions", () => {
         "1.2.3": new Date(now - 30 * DAY).toISOString(),
         "2.0.0": new Date(now - age).toISOString(),
       } });
-      const report = await inspect(scanSettings, { seen: {} }, deps({
+      const report = await inspect(scanSettings, discovery, { seen: {} }, deps({
         fileContents: async () => `minimumReleaseAgeExclude:\n  - "${entry}"\n`,
         publishedAt,
       }));
