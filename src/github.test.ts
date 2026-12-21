@@ -393,3 +393,36 @@ test("workspace permission failures and truncated trees remain visible", async (
   await assert.rejects(fileContents("o/r", "f.yaml", "HEAD", async () => { throw new Error("HTTP 403"); }), /403/);
   await assert.rejects(hasLockfile("o/r", async () => ({ stdout: '{"tree":[],"truncated":true}' })), /Incomplete/);
 });
+
+describe("delayed Actions failures", () => {
+  const budget = "The job was not started because an Actions budget is preventing further use.";
+  async function blocked(steps: unknown[], message: string) {
+    const runner = async (_cmd: string, args: string[]) => {
+      const endpoint = args[1]!;
+      if (endpoint.includes("/commits/abc/check-runs")) {
+        return { stdout: JSON.stringify([{ check_runs: [{
+          name: "build", conclusion: "failure",
+          started_at: "2026-01-01T12:00:00Z", completed_at: "2026-01-01T12:38:00Z",
+          html_url: "https://github.com/o/r/actions/runs/1/job/2",
+        }] }]) };
+      }
+      if (endpoint.includes("/commits/abc/status")) return { stdout: '[{"statuses":[]}]' };
+      if (endpoint === "repos/o/r/actions/jobs/2") {
+        return { stdout: JSON.stringify({ steps, check_run_url: "https://api.github.com/repos/o/r/check-runs/3" }) };
+      }
+      assert.equal(endpoint, "https://api.github.com/repos/o/r/check-runs/3/annotations");
+      return { stdout: JSON.stringify([{ message }]) };
+    };
+    const runs = await checkStatus("o/r", "abc", runner);
+    return isBillingBlocked(runs[0]!);
+  }
+
+  test("recognises an explicit Actions budget block after a long queue", async () => {
+    assert.equal(await blocked([], budget), true);
+  });
+
+  test("keeps failures with executed steps or an unrelated annotation", async () => {
+    assert.equal(await blocked([{ conclusion: "failure" }], budget), false);
+    assert.equal(await blocked([], "No runner matched the requested labels."), false);
+  });
+});
