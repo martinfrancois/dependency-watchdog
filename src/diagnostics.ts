@@ -24,14 +24,9 @@ export function safeError(error: unknown): string {
     .replace(/[\u0000-\u001f\u007f]/g, "");
 }
 
-/** Inspect every discovered repository. A failed observation is never a resolution. */
-export async function inspect(settings: Settings, discovery: Discovery, original: State, deps: Deps = defaultDeps): Promise<Report> {
-  const now = Date.now();
-  const state = structuredClone(original);
+async function inspectRepo(repo: string, settings: Settings, deps: Deps, cache: Map<string, Promise<unknown>>) {
   const findings: Finding[] = [];
   const checks: CheckRecord[] = [];
-  const failedRepos = new Set<string>();
-  const cache = new Map<string, Promise<unknown>>();
   let evidence: Evidence[] = [];
   const observed = Object.fromEntries(Object.entries(deps).map(([source, fn]) => [source,
     async (...args: unknown[]) => {
@@ -45,45 +40,62 @@ export async function inspect(settings: Settings, discovery: Discovery, original
       return value;
     },
   ])) as Deps;
-  const implementations: Record<keyof Checks, (repo: string) => Promise<Finding[]>> = {
-    securityPrs: (r) => securityPrsStuck(r, settings, observed),
-    failingPrs: (r) => automergePrsFailing(r, settings, observed),
-    lockfileRefresh: (r) => refreshMissing(r, settings, null, observed),
-    staleExclusions: (r) => staleExclusions(r, settings, observed),
-    defaultBranchBroken: async (r) => {
-      const metadata = await observed.gh<{ default_branch: string }>(`repos/${r}`);
-      return defaultBranchBroken(r, { ...settings, defaultBranch: metadata.default_branch }, observed);
+  const implementations: Record<keyof Checks, () => Promise<Finding[]>> = {
+    securityPrs: () => securityPrsStuck(repo, settings, observed),
+    failingPrs: () => automergePrsFailing(repo, settings, observed),
+    lockfileRefresh: () => refreshMissing(repo, settings, null, observed),
+    staleExclusions: () => staleExclusions(repo, settings, observed),
+    defaultBranchBroken: async () => {
+      const metadata = await observed.gh<{ default_branch: string }>(`repos/${repo}`);
+      return defaultBranchBroken(repo, { ...settings, defaultBranch: metadata.default_branch }, observed);
     },
   };
-  for (const repo of discovery.repos) {
-    for (const check of Object.keys(implementations) as (keyof Checks)[]) {
-      evidence = [];
-      const start = Date.now();
-      const record: CheckRecord = { repo, check, status: "disabled", durationMs: 0, findingIds: [], evidence };
-      if (settings.checks[check]) {
-        try {
-          const found = await implementations[check](repo);
-          findings.push(...found);
-          record.findingIds = found.map((f) => f.id);
-          record.status = "completed";
-          if (check === "lockfileRefresh") record.assessment = found.length
-            ? "overdue maintenance PR" : "no separate maintenance alert; absence of a PR does not establish scheduler health";
-          if (check === "defaultBranchBroken") {
-            const headChecks = evidence.find((e) => e.source === "checkStatus")?.value as CheckRun[] | undefined;
-            record.assessment = found.length ? "failing head with dependency changes in observed history"
-              : !headChecks?.length ? "no checks observed on current head; branch health unknown"
-                : "no dependency-related branch finding; inspect check evidence for pending or skipped CI";
-          }
-        } catch (error) {
-          failedRepos.add(repo);
-          record.status = "error";
-          record.error = safeError(error);
+  for (const check of Object.keys(implementations) as (keyof Checks)[]) {
+    evidence = [];
+    const start = Date.now();
+    const record: CheckRecord = { repo, check, status: "disabled", durationMs: 0, findingIds: [], evidence };
+    if (settings.checks[check]) {
+      try {
+        const found = await implementations[check]();
+        findings.push(...found);
+        record.findingIds = found.map((f) => f.id);
+        record.status = "completed";
+        if (check === "lockfileRefresh") record.assessment = found.length
+          ? "overdue maintenance PR" : "no separate maintenance alert; absence of a PR does not establish scheduler health";
+        if (check === "defaultBranchBroken") {
+          const headChecks = evidence.find((e) => e.source === "checkStatus")?.value as CheckRun[] | undefined;
+          record.assessment = found.length ? "failing head with dependency changes in observed history"
+            : !headChecks?.length ? "no checks observed on current head; branch health unknown"
+              : "no dependency-related branch finding; inspect check evidence for pending or skipped CI";
         }
+      } catch (error) {
+        record.status = "error";
+        record.error = safeError(error);
       }
-      record.durationMs = Date.now() - start;
-      checks.push(record);
+    }
+    record.durationMs = Date.now() - start;
+    checks.push(record);
+  }
+  return { checks, findings };
+}
+
+/** Inspect every discovered repository. A failed observation is never a resolution. */
+export async function inspect(settings: Settings, discovery: Discovery, original: State, deps: Deps = defaultDeps): Promise<Report> {
+  const now = Date.now();
+  const state = structuredClone(original);
+  const cache = new Map<string, Promise<unknown>>();
+  const results: { checks: CheckRecord[]; findings: Finding[] }[] = [];
+  const pending = discovery.repos.entries();
+  async function worker() {
+    for (const [index, repo] of pending) {
+      results[index] = await inspectRepo(repo, settings, deps, cache);
     }
   }
+  // Overlap network waits without starting a burst of requests for every repository.
+  await Promise.all([worker(), worker()]);
+  const checks = results.flatMap((r) => r.checks);
+  const findings = results.flatMap((r) => r.findings);
+  const failedRepos = new Set(checks.filter((c) => c.status === "error").map((c) => c.repo));
   const before = structuredClone(state);
   const notifications = decideNotifications(findings, state, now, settings.thresholds.escalateAfterDays, settings.thresholds.exclusionGraceDays);
   for (const [id, prior] of Object.entries(before.seen)) {

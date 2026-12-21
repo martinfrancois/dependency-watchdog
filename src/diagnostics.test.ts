@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { inspect, deliver, forgetUnconfirmed, safeError } from "./diagnostics.ts";
 import { DEFAULTS } from "./config.ts";
 import { defaultDeps } from "./checks.ts";
@@ -9,6 +10,41 @@ const discovery = { owners: ["o"], repos: ["o/r"], excluded: [] };
 const onlyPrs = { ...DEFAULTS, checks: { securityPrs: true, failingPrs: true, lockfileRefresh: false, staleExclusions: false, defaultBranchBroken: false } };
 const oldPr = { number: 1, title: "update", html_url: "https://github.com/o/r/pull/1", created_at: "2020-01-01T00:00:00Z", labels: [{ name: "security" }], head: { ref: "renovate/x", sha: "abc" } };
 const finding: Finding = { id: "security-pr:o/r#1", kind: "security PR unmerged", repo: "o/r", url: "u" };
+
+test("scans two repositories at a time and keeps evidence and findings in discovery order", async () => {
+  const repos = ["o/slow", "o/fast", "o/unavailable"];
+  let active = 0, peak = 0;
+  const calls: string[] = [];
+  const report = await inspect(onlyPrs, { ...discovery, repos }, { seen: {} }, {
+    ...defaultDeps,
+    openPullRequests: async (repo) => {
+      calls.push(repo);
+      peak = Math.max(peak, ++active);
+      if (repo === "o/slow") await setImmediate();
+      await setImmediate();
+      active--;
+      if (repo === "o/unavailable") throw new Error("HTTP 503");
+      return [oldPr];
+    },
+    checkStatus: async () => [],
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(calls, repos);
+  assert.equal(report.complete, false);
+  assert.deepEqual(report.findings.map((f) => f.repo), ["o/slow", "o/fast"]);
+  const enabled = report.checks.filter((c) => c.status !== "disabled");
+  assert.deepEqual(enabled.map((c) => c.repo), repos.flatMap((repo) => [repo, repo]));
+  for (const check of enabled) {
+    if (check.repo === "o/unavailable") {
+      assert.equal(check.status, "error");
+      assert.deepEqual(check.evidence, []);
+    } else {
+      assert.equal(check.status, "completed");
+      assert.deepEqual(check.evidence.map((e) => e.args[0]),
+        check.check === "securityPrs" ? [check.repo, check.repo] : [check.repo]);
+    }
+  }
+});
 
 test("records disabled checks, cached API evidence, and suppresses duplicate security alerts", async () => {
   let calls = 0;
