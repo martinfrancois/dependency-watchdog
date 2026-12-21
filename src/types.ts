@@ -89,6 +89,7 @@ export type CheckRun = {
   completed?: string | undefined;
   /** Job API step count. Absent means unknown, never zero by inference. */
   steps?: number;
+  actionsBudgetBlocked?: boolean;
   url?: string | undefined;
 };
 

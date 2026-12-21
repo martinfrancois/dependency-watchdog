@@ -138,15 +138,24 @@ export async function checkStatus(
     pages(checks).flatMap((page) => page.check_runs),
     pages(status).flatMap((page) => page.statuses),
   );
-  // Check runs do not include job steps. Fetch them before excluding a short failure.
+  // GitHub can count time in the queue before it reports a budget block.
   for (const run of runs) {
     if (run.conclusion !== "failure" || run.steps !== undefined) continue;
     const job = run.url?.match(/\/actions\/runs\/\d+\/job\/(\d+)$/);
-    if (!job || !run.started || !run.completed) continue;
-    const duration = Date.parse(run.completed) - Date.parse(run.started);
-    if (duration < 0 || duration >= 30_000) continue;
-    const detail = await gh<{ steps: unknown[] }>(`repos/${repo}/actions/jobs/${job[1]}`, { runner });
-    if (Array.isArray(detail.steps)) run.steps = detail.steps.length;
+    if (!job) continue;
+    const detail = await gh<{ steps?: unknown[]; check_run_url?: string }>(
+      `repos/${repo}/actions/jobs/${job[1]}`, { runner },
+    );
+    if (!Array.isArray(detail.steps)) continue;
+    run.steps = detail.steps.length;
+    if (run.steps !== 0 || isBillingBlocked(run) || !detail.check_run_url) continue;
+
+    const annotations = await gh<{ message: string }[]>(
+      `${detail.check_run_url}/annotations`, { runner, paginate: true },
+    );
+    if (annotations.some((a) =>
+      a.message === "The job was not started because an Actions budget is preventing further use."
+    )) run.actionsBudgetBlocked = true;
   }
   return runs;
 }
@@ -187,15 +196,10 @@ export function toCheckRuns(
   return [...runs, ...legacy];
 }
 
-/**
- * Distinguish a real CI failure from the account-level billing block.
- *
- * A blocked job is reported as `failure` with zero steps and a runtime of a couple of seconds,
- * because it never started. Alerting on those would mean alerting on every check in every private
- * repository for as long as billing is unresolved, which would train the channel to be ignored.
- */
+/** A longer wait needs GitHub's explicit budget annotation as well as zero steps. */
 export function isBillingBlocked(run: CheckRun): boolean {
   if (run.conclusion !== "failure" || run.steps !== 0) return false;
+  if (run.actionsBudgetBlocked) return true;
   if (!run.started || !run.completed) return false;
   const seconds = (Date.parse(run.completed) - Date.parse(run.started)) / 1000;
   return seconds >= 0 && seconds < 30;
