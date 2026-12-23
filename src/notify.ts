@@ -8,6 +8,10 @@ export async function sendTelegram(cfg: Secrets, text: string): Promise<void> {
   const body = text.length > TELEGRAM_LIMIT
     ? text.slice(0, TELEGRAM_LIMIT - 40) + "\n… truncated, see links above"
     : text;
+  // Only the heading, which both callers build from fixed wording. The body, the token and the chat
+  // id stay out of the log.
+  const log = (result: { status: number | "no response"; messageId?: number }): void =>
+    console.log(JSON.stringify({ event: "telegram", subject: text.split("\n", 1)[0], ...result }));
 
   const res = await fetch(
     `https://api.telegram.org/bot${cfg.TELEGRAM_BOT_TOKEN}/sendMessage`,
@@ -20,10 +24,21 @@ export async function sendTelegram(cfg: Secrets, text: string): Promise<void> {
         disable_web_page_preview: true,
       }),
     },
-  );
+  ).catch((error: unknown) => {
+    log({ status: "no response" });
+    throw error;
+  });
   if (!res.ok) {
+    log({ status: res.status });
     throw new Error(`Telegram send failed: ${res.status} ${await res.text()}`);
   }
+  let messageId: number | undefined;
+  try {
+    messageId = ((await res.json()) as { result?: { message_id?: number } }).result?.message_id;
+  } catch {
+    // Telegram accepted the message. Failing here would make the caller send it again.
+  }
+  log({ status: res.status, ...(messageId === undefined ? {} : { messageId }) });
 }
 
 /**

@@ -58,6 +58,26 @@ describe("sendTelegram", () => {
       /Telegram send failed: 403/,
     );
   });
+
+  test("logs the heading and result of each send, and nothing private", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const send = () => sendTelegram({ TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42" }, "🔴 stuck\n\nrepo   o/r");
+    stubFetch({ body: { ok: true, result: { message_id: 7, chat: { id: 42 }, text: "🔴 stuck\n\nrepo   o/r" } } });
+    await send();
+    globalThis.fetch = (async () => new Response("not json")) as typeof fetch;
+    await send();
+    stubFetch({ ok: false, status: 403, text: "forbidden" });
+    await assert.rejects(send());
+    globalThis.fetch = async () => { throw new Error("https://api.example.test/bottok/sendMessage"); };
+    await assert.rejects(send());
+    // Exact lines, so a token, chat id or message body in the log fails this.
+    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [
+      ['{"event":"telegram","subject":"🔴 stuck","status":200,"messageId":7}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":200}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":403}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":"no response"}'],
+    ]);
+  });
 });
 
 describe("resolveChatId", () => {
