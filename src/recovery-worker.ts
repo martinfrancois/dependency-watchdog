@@ -1,4 +1,4 @@
-import { validateResult, type Incident, type RecoveryResult } from "./recovery.ts";
+import { ChecksUndecided, validateResult, type Incident, type RecoveryResult } from "./recovery.ts";
 import type { RecoverySettings } from "./types.ts";
 
 export type WorkerIO = {
@@ -26,9 +26,13 @@ export async function processIncident(incident: Incident, settings: RecoverySett
         io.save(incident);
         break;
       }
-      await io.verify(incident, result, settings);
+      try { await io.verify(incident, result, settings); } catch (error) {
+        if (!(error instanceof ChecksUndecided)) throw error;
+        // An open repair PR is still followed for failing checks, and verified once it closes.
+        if (result.outcome !== "review") incident.awaitingChecks = true;
+      }
       incident.result = result;
-      incident.status = result.outcome === "review" ? "review" : "resolved";
+      incident.status = result.outcome === "review" || incident.awaitingChecks ? "review" : "resolved";
       delete incident.error;
       io.save(incident);
       break;

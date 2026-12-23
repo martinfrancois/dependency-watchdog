@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { ConfigDirUnset, loadSettings, loadSecrets } from "./config.ts";
 import { safeError } from "./diagnostics.ts";
 import { sendTelegram } from "./notify.ts";
-import { RESULT_SCHEMA, recoveryPrompt, statusMessage, type Incident, type RecoveryResult } from "./recovery.ts";
+import { ChecksUndecided, RESULT_SCHEMA, recoveryPrompt, statusMessage, type Incident, type RecoveryResult } from "./recovery.ts";
 import { attemptDirectory, enqueue, incidents, readIncident, recoveryDirectory, rememberRecoverySettings, rememberedRecoverySettings, resolveExecutable, saveIncident, retryIncident, saveDelivery } from "./recovery-store.ts";
 import { processIncident } from "./recovery-worker.ts";
 import type { Finding, RecoverySettings } from "./types.ts";
@@ -121,11 +121,14 @@ export async function verifyResult(incident: Incident, result: RecoveryResult, s
     if (result.category === "repository") return;
   }
   const report = JSON.parse(await run(process.execPath, [path.join(settings.watchdogCheckout, "src/cli-watchdog.ts"), "--json"], settings.watchdogCheckout)) as { complete: boolean; findings: Finding[] };
+  if (report.complete && report.findings.some((f) => f.id === incident.finding.id && f.undecided)) {
+    throw new ChecksUndecided("Checks that could confirm the repair have not finished or never started");
+  }
   if (!report.complete || report.findings.some((f) => f.id === incident.finding.id)) throw new Error("Independent scan still reports the incident or incomplete coverage");
   result.verification.push("Worker independently reran the deployed watchdog and verified the incident is absent.");
 }
 export async function refreshReview(incident: Incident, settings: RecoverySettings, run = command): Promise<void> {
-  if (incident.status !== "review" || !incident.result?.prUrls.length) return;
+  if (incident.status !== "review" || !incident.result?.prUrls.length || incident.awaitingChecks) return;
   const prs: PullRequest[] = [];
   for (const url of incident.result.prUrls) prs.push(JSON.parse(await run("gh", ["pr", "view", url, "--json", "state,statusCheckRollup"])) as PullRequest);
   if (prs.some((pr) => pr.state === "OPEN")) {
@@ -141,6 +144,8 @@ export async function refreshReview(incident: Incident, settings: RecoverySettin
     incident.status = "resolved";
     incident.result.summary = "The review PR is closed and an independent scan confirms the incident is addressed.";
   } catch (error) {
+    // The worker runs every minute; the next watchdog run with a definite result settles it.
+    if (error instanceof ChecksUndecided) { incident.awaitingChecks = true; return; }
     incident.status = "blocked";
     incident.error = `The review PR closed without resolving the incident: ${(error as Error).message}`;
     delete incident.result;
@@ -156,7 +161,16 @@ export async function refreshReview(incident: Incident, settings: RecoverySettin
 export async function reconcileIncidents(report: { complete: boolean; findings: Finding[] }, notify = notifyIncident): Promise<void> {
   if (!report.complete) return;
   const present = new Set(report.findings.map((f) => f.id));
+  const decided = new Set(report.findings.filter((f) => !f.undecided).map((f) => f.id));
   for (const incident of incidents()) {
+    if (incident.awaitingChecks && decided.has(incident.finding.id)) {
+      // The worker reports the new status, unless a due reminder does it first.
+      incident.status = "blocked";
+      incident.error = "The checks have finished and a complete watchdog run still reports the incident.";
+      delete incident.awaitingChecks;
+      delete incident.result;
+      saveIncident(incident);
+    }
     if (["investigating", "resolved"].includes(incident.status) || present.has(incident.finding.id)) continue;
     incident.result = {
       category: "repository", prUrls: [], tests: [], deployedRevision: null, ...incident.result, outcome: "resolved",
@@ -164,6 +178,7 @@ export async function reconcileIncidents(report: { complete: boolean; findings: 
       verification: [...(incident.result?.verification ?? []), "A complete watchdog run no longer reports this finding."],
     };
     incident.status = "resolved";
+    delete incident.awaitingChecks;
     delete incident.error;
     saveIncident(incident);
     try { await notify(incident); } catch (error) { console.error(safeError(error)); }

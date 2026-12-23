@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { inspect, deliver, forgetUnconfirmed, safeError } from "./diagnostics.ts";
 import { DEFAULTS } from "./config.ts";
 import { defaultDeps } from "./checks.ts";
-import type { State, Finding } from "./types.ts";
+import type { CheckRun, State, Finding } from "./types.ts";
 
 const discovery = { owners: ["o"], repos: ["o/r"], excluded: [] };
 const onlyPrs = { ...DEFAULTS, checks: { securityPrs: true, failingPrs: true, lockfileRefresh: false, staleExclusions: false, defaultBranchBroken: false } };
@@ -119,4 +119,88 @@ test("allows the weekly prune to run before reporting matured exclusions", async
   assert.equal(recent.decisions[0]!.reason, "awaiting-prune");
   const overdue = await inspect(settings, discovery, { seen: { [id]: { first: Date.now() - 8 * 86400_000, notified: null } } }, deps);
   assert.equal(overdue.notifications.length, 1);
+});
+
+const blockedRun: CheckRun = { name: "ci", conclusion: "failure", steps: 0, started: "2026-01-01T00:00:00Z", completed: "2026-01-01T00:00:02Z" };
+const undecidedRuns: Record<string, CheckRun[]> = {
+  "still running": [{ name: "ci", conclusion: null }],
+  cancelled: [{ name: "ci", conclusion: "cancelled" }],
+  "not started yet": [],
+  "blocked by billing beside a passing check": [blockedRun, { name: "preview", conclusion: "success" }],
+};
+const failed: CheckRun[] = [{ name: "ci", conclusion: "failure", steps: 3 }];
+const passed: CheckRun[] = [{ name: "ci", conclusion: "success", steps: 3 }];
+
+/** Watch one maintenance PR and one default branch across runs, delivering like the real job. */
+function watch() {
+  const settings = { ...DEFAULTS, checks: { ...DEFAULTS.checks, staleExclusions: false } };
+  const maintenance = { ...oldPr, labels: [], head: { ref: "renovate/lock-file-maintenance", sha: "pr" } };
+  const commit = (sha: string) => ({ sha, message: "chore(deps): x", author: "renovate[bot]", date: "2026-01-01T00:00:00Z", url: "u" });
+  let state: State = { seen: {} };
+  return {
+    age: (days: number) => { for (const seen of Object.values(state.seen)) if (seen.notified) seen.notified -= days * 86400_000; },
+    run: async (runs: Record<string, CheckRun[]>, commits = ["c1"], prs = [maintenance]) => {
+      const report = await inspect(settings, discovery, state, {
+        ...defaultDeps, openPullRequests: async () => prs, hasLockfile: async () => true,
+        gh: async <T>() => ({ default_branch: "main" }) as T,
+        recentCommits: async () => commits.map(commit), checkStatus: async (_repo, sha) => runs[sha]!,
+      });
+      const sent: string[] = [];
+      await deliver(report, async (f) => { sent.push(`${f.id} ${f.kind}`); }, (next) => { state = structuredClone(next); });
+      return { report, sent };
+    },
+  };
+}
+const stuckPr = "automerge-stuck:o/r#1", brokenMain = "main-broken:o/r:c1";
+
+for (const [name, undecided] of Object.entries(undecidedRuns)) {
+  test(`checks ${name} neither clear a reported failure nor report it again`, async () => {
+    const { run } = watch();
+    await run({ pr: failed, c1: failed });
+    assert.equal((await run({ pr: failed, c1: failed })).sent.length, 2);
+    for (let i = 0; i < 3; i++) {
+      const { report, sent } = await run({ pr: undecided, c1: undecided });
+      assert.deepEqual(report.resolved, []);
+      assert.deepEqual(report.findings.map((f) => [f.id, f.undecided]), [[stuckPr, true], [brokenMain, true]]);
+      assert.deepEqual(sent, []);
+    }
+    for (let i = 0; i < 2; i++) assert.deepEqual((await run({ pr: failed, c1: failed })).sent, []);
+    // A passing head is definite. The PR then only counts as an unmerged maintenance PR.
+    const { report } = await run({ pr: passed, c1: passed });
+    assert.deepEqual(report.resolved, [stuckPr, brokenMain]);
+    assert.deepEqual(report.findings.map((f) => f.id), ["refresh-stuck:o/r#1"]);
+  });
+}
+
+test("undecided checks send no reminder, and one that fell due follows the next definite failure", async () => {
+  const { run, age } = watch();
+  const pending = undecidedRuns["still running"]!;
+  await run({ pr: failed, c1: failed });
+  await run({ pr: failed, c1: failed });
+  for (let week = 0; week < 3; week++) {
+    age(DEFAULTS.thresholds.escalateAfterDays);
+    const { report, sent } = await run({ pr: pending, c1: pending });
+    assert.deepEqual(sent, []);
+    assert.deepEqual(report.decisions.map((d) => d.reason), ["undecided", "undecided"]);
+  }
+  assert.deepEqual((await run({ pr: failed, c1: failed })).sent, [
+    `${stuckPr} dependency PR failing (still open)`,
+    `${brokenMain} default branch failing after dependency changes (still open)`,
+  ]);
+  assert.deepEqual((await run({ pr: failed, c1: failed })).sent, []);
+  const { report } = await run({ c1: pending, c2: passed, c3: pending }, ["c3", "c2", "c1"], []);
+  assert.deepEqual(report.resolved, [stuckPr, brokenMain], "a closed PR and a later passing commit are definite");
+});
+
+test("an undecided failure does not hide a new one, and an unreported sighting is not kept", async () => {
+  const { run } = watch();
+  const pending = undecidedRuns["still running"]!;
+  await run({ c1: failed }, ["c1"], []);
+  assert.deepEqual((await run({ c1: pending }, ["c1"], [])).report.findings, []);
+  await run({ c1: failed }, ["c1"], []);
+  assert.equal((await run({ c1: failed }, ["c1"], [])).sent.length, 1);
+  await run({ c2: failed, c1: pending }, ["c2", "c1"], []);
+  const { report, sent } = await run({ c2: failed, c1: pending }, ["c2", "c1"], []);
+  assert.deepEqual(report.findings.map((f) => f.id), [brokenMain, "main-broken:o/r:c2"]);
+  assert.deepEqual(sent, ["main-broken:o/r:c2 default branch failing after dependency changes"]);
 });

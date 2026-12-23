@@ -71,6 +71,8 @@ export type Finding = {
   failing?: CheckRun[];
   /** Commits from the culprit up to the branch head, oldest first, when the branch is broken. */
   brokenSince?: Commit[];
+  /** Reported before, and the checks that would confirm or clear it have not finished or never ran. */
+  undecided?: boolean;
 };
 
 export type Commit = {

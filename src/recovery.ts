@@ -14,7 +14,11 @@ export type Incident = {
   key: string; finding: Finding; status: "queued" | "investigating" | "review" | "resolved" | "blocked";
   createdAt: string; updatedAt: string; attempts: number; notifiedStatus?: string;
   result?: RecoveryResult; error?: string; notificationError?: string; pid?: number; sessionId?: string;
+  /** Codex is done, but undecided checks keep a scan from confirming the result. */
+  awaitingChecks?: boolean;
 };
+/** A scan could neither confirm nor refute a repair, which is not a failed repair. */
+export class ChecksUndecided extends Error {}
 export function makeIncident(finding: Finding): Incident {
   const now = new Date().toISOString();
   return { key: createHash("sha256").update(finding.id).digest("hex").slice(0, 32), finding,
@@ -25,6 +29,7 @@ export function shouldQueue(existing: Incident | null, _finding: Finding): boole
 }
 export function statusMessage(incident: Incident): string {
   const heading = incident.status === "blocked" ? "🔴 Codex could not complete the repair"
+    : incident.awaitingChecks ? "🟡 Codex is done, but checks have not confirmed the result yet"
     : incident.status === "review" ? "🟡 Codex prepared a fix for review"
       : incident.status === "resolved" ? "🟡 This incident is verified as addressed"
         : incident.status === "queued" ? "🟡 Codex investigation queued"

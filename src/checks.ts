@@ -48,6 +48,14 @@ const ageMs = (iso: string): number => Date.now() - Date.parse(iso);
 const days = (ms: number): number => Math.floor(ms / DAY);
 const hours = (ms: number): number => Math.floor(ms / HOUR);
 
+/**
+ * Whether a finding was already reported. A reported finding stays open until checks clear it.
+ * Checks that are still running, or that a billing block kept from starting, clear nothing: treating
+ * them as a fix sent an all-clear and then reported the same failure again as new.
+ */
+export type Reported = (id: string) => boolean;
+const nothingReported: Reported = () => false;
+
 const isRenovate = (pr: PullRequest): boolean =>
   pr.head?.ref?.startsWith("renovate/") || pr.user?.login === "renovate[bot]";
 
@@ -104,6 +112,7 @@ export async function automergePrsFailing(
   repo: string,
   settings: Settings,
   deps: Deps = defaultDeps,
+  reported: Reported = nothingReported,
 ): Promise<Finding[]> {
   const limit = settings.thresholds.failingPrDays * DAY;
   const out: Finding[] = [];
@@ -117,11 +126,14 @@ export async function automergePrsFailing(
     const failing = runs.filter(
       (r) => isRealFailure(r),
     );
-    if (!failing.length) continue;
+    const id = `automerge-stuck:${repo}#${pr.number}`;
+    const undecided = !failing.length && reported(id) && verdictOf(runs) === "unknown";
+    if (!failing.length && !undecided) continue;
 
     out.push({
-      id: `automerge-stuck:${repo}#${pr.number}`,
+      id,
       kind: "dependency PR failing",
+      ...(undecided ? { undecided } : {}),
       sha: pr.head.sha,
       repo,
       number: pr.number,
@@ -142,6 +154,7 @@ export async function refreshMissing(
   settings: Settings,
   _baselineMs: number | null = null,
   deps: Deps = defaultDeps,
+  reported: Reported = nothingReported,
 ): Promise<Finding[]> {
   if (!(await deps.hasLockfile(repo))) return [];
   const out: Finding[] = [];
@@ -151,7 +164,9 @@ export async function refreshMissing(
     if (age < settings.thresholds.noRefreshDays * DAY) continue;
     const runs = await deps.checkStatus(repo, pr.head.sha);
     // The failing-PR check already reports this blocker at its shorter threshold.
-    if (settings.checks.failingPrs && age >= settings.thresholds.failingPrDays * DAY && runs.some(isRealFailure)) continue;
+    const failing = runs.some(isRealFailure)
+      || (reported(`automerge-stuck:${repo}#${pr.number}`) && verdictOf(runs) === "unknown");
+    if (settings.checks.failingPrs && age >= settings.thresholds.failingPrDays * DAY && failing) continue;
     if (settings.checks.securityPrs && isSecurity(pr, settings) && age >= settings.thresholds.securityPrHours * HOUR) continue;
     out.push({
       id: `refresh-stuck:${repo}#${pr.number}`,
@@ -300,11 +315,13 @@ export async function defaultBranchBroken(
   repo: string,
   settings: Settings,
   deps: Deps = defaultDeps,
+  reported: Reported = nothingReported,
 ): Promise<Finding[]> {
   const branch = settings.defaultBranch;
   const WINDOW = 20;
   const commits = await deps.recentCommits(repo, branch, WINDOW);
   if (!commits.length) return [];
+  const undecided = await undecidedBranchFindings(repo, commits, deps, reported);
 
   // Walk back from the head while commits are failing. The moment one is green or undecided the
   // run ends, which is what makes a later fix silence this entirely.
@@ -318,12 +335,12 @@ export async function defaultBranchBroken(
     }
     failing.push(commit);
   }
-  if (!failing.length) return [];
+  if (!failing.length) return undecided;
 
   // The earliest dependency commit is context for investigation, not a proven cause.
   const chronological = [...failing].reverse();
   const culprit = chronological.find(isRenovateCommit);
-  if (!culprit) return [];
+  if (!culprit) return undecided;
 
   // If the run filled the whole window we never saw it begin, so the oldest commit we have is a
   // boundary rather than a cause. Say so, rather than naming it as the commit that broke the
@@ -334,9 +351,11 @@ export async function defaultBranchBroken(
   const runs = await deps.checkStatus(repo, head.sha);
   const broken = runs.filter((r) => isRealFailure(r));
 
+  const id = `main-broken:${repo}:${culprit.sha}`;
   return [
+    ...undecided.filter((f) => f.id !== id),
     {
-      id: `main-broken:${repo}:${culprit.sha}`,
+      id,
       kind: "default branch failing after dependency changes",
       repo,
       url: culprit.url,
@@ -350,6 +369,31 @@ export async function defaultBranchBroken(
       failing: broken,
     },
   ];
+}
+
+/**
+ * Reported branch failures that no later commit has cleared, because a commit since then is undecided.
+ * Only a passing commit at or after the reported one clears it.
+ */
+async function undecidedBranchFindings(
+  repo: string, commits: Commit[], deps: Deps, reported: Reported,
+): Promise<Finding[]> {
+  const id = (commit: Commit): string => `main-broken:${repo}:${commit.sha}`;
+  const last = commits.findLastIndex((commit) => reported(id(commit)));
+  const out: Finding[] = [];
+  let unknown = false;
+  for (const commit of commits.slice(0, last + 1)) {
+    const verdict = await verdictFor(repo, commit.sha, deps);
+    if (verdict === "passing") break;
+    unknown ||= verdict === "unknown";
+    if (!unknown || !reported(id(commit))) continue;
+    out.push({
+      id: id(commit), kind: "default branch failing after dependency changes", undecided: true,
+      repo, url: commit.url, title: commit.message, sha: commits[0]!.sha, last: commit.date,
+      threshold: "no passing commit since",
+    });
+  }
+  return out;
 }
 
 /** A failure that is really a failure, rather than a job the billing block stopped from starting. */
@@ -374,11 +418,14 @@ export async function verdictFor(
   sha: string,
   deps: Deps,
 ): Promise<CommitVerdict> {
-  const runs = await deps.checkStatus(repo, sha);
-  const real = runs.filter((r) => !isBillingBlocked(r));
-  if (!real.length) return "unknown";
-  if (real.some(isRealFailure)) return "failing";
-  if (real.every((r) => r.conclusion === "success" || r.conclusion === "neutral" || r.conclusion === "skipped")) {
+  return verdictOf(await deps.checkStatus(repo, sha));
+}
+
+function verdictOf(runs: CheckRun[]): CommitVerdict {
+  if (runs.some(isRealFailure)) return "failing";
+  // A blocked job proves nothing, even when the jobs beside it passed.
+  if (!runs.length || runs.some(isBillingBlocked)) return "unknown";
+  if (runs.every((r) => r.conclusion === "success" || r.conclusion === "neutral" || r.conclusion === "skipped")) {
     return "passing";
   }
   return "unknown";
