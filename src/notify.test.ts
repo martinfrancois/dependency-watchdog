@@ -58,6 +58,46 @@ describe("sendTelegram", () => {
       /Telegram send failed: 403/,
     );
   });
+
+  test("logs the heading and result of each send, and nothing private", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const send = () => sendTelegram({ TELEGRAM_BOT_TOKEN: "tok", TELEGRAM_CHAT_ID: "42" }, "🔴 stuck\n\nrepo   o/r");
+    stubFetch({ body: { ok: true, result: { message_id: 7, chat: { id: 42 }, text: "🔴 stuck\n\nrepo   o/r" } } });
+    await send();
+    globalThis.fetch = (async () => new Response("not json")) as typeof fetch;
+    await send();
+    stubFetch({ ok: false, status: 403, text: "forbidden" });
+    await assert.rejects(send());
+    globalThis.fetch = async () => { throw new Error("https://api.example.test/bottok/sendMessage"); };
+    await assert.rejects(send());
+    // Exact lines, so a token, chat id or message body in the log fails this.
+    assert.deepEqual(log.mock.calls.map((call) => call.arguments), [
+      ['{"event":"telegram","subject":"🔴 stuck","status":200,"messageId":7}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":200}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":403}'],
+      ['{"event":"telegram","subject":"🔴 stuck","status":"no response"}'],
+    ]);
+  });
+
+  test("gives up on a stalled reply after an accepted send", { timeout: 5_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const log = t.mock.method(console, "log", () => {});
+    let reading = (): void => {};
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    globalThis.fetch = (async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+        reading();
+      }),
+    })) as unknown as typeof fetch;
+    const sent = sendTelegram({ TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1" }, "hi");
+    await started;
+    t.mock.timers.tick(5_000);
+    await sent;
+    assert.deepEqual(log.mock.calls[0]!.arguments, ['{"event":"telegram","subject":"hi","status":200}']);
+  });
 });
 
 describe("resolveChatId", () => {
