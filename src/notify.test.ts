@@ -78,6 +78,26 @@ describe("sendTelegram", () => {
       ['{"event":"telegram","subject":"🔴 stuck","status":"no response"}'],
     ]);
   });
+
+  test("gives up on a stalled reply after an accepted send", { timeout: 5_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const log = t.mock.method(console, "log", () => {});
+    let reading = (): void => {};
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    globalThis.fetch = (async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () => new Promise((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(new Error("aborted")));
+        reading();
+      }),
+    })) as unknown as typeof fetch;
+    const sent = sendTelegram({ TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "1" }, "hi");
+    await started;
+    t.mock.timers.tick(5_000);
+    await sent;
+    assert.deepEqual(log.mock.calls[0]!.arguments, ['{"event":"telegram","subject":"hi","status":200}']);
+  });
 });
 
 describe("resolveChatId", () => {

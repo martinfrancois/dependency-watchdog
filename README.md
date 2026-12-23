@@ -384,8 +384,8 @@ alert to recover the evidence and reason for sending it. Journal retention follo
 journald configuration. The latest report files replace their previous versions.
 
 Each Telegram message the watchdog or recovery worker tries to send adds a JSON `telegram` event to
-the journal of the service that sent it, with the message heading, the HTTP status and Telegram's
-message id.
+the journal of the service that sent it, with the message heading, the HTTP status (or `no response`)
+and, when available, Telegram's message id.
 
 API errors remain errors. A failed lookup preserves confirmed incidents and discards unconfirmed
 sightings so a later observation must be confirmed again. It does not report those incidents as
