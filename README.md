@@ -176,6 +176,12 @@ strict merge rules. A dependency commit in failing history does not prove that i
 failure. Post-merge jobs, policy checks, and audit failures also appear here. A passing current head
 ends the finding. A head without check results has unknown health, recorded in the report.
 
+A reported failing PR or default branch stays open until its checks pass, the PR closes, or a later
+default-branch commit passes. Checks that are still running or cancelled, or that a billing block
+kept from starting, are undecided: they clear nothing and send nothing, reminders included. Once a
+scan is definite again and still finds the failure, a reminder that fell due in the meantime is sent.
+A branch finding also ends once its commit is no longer among the latest 20.
+
 ## What the watched repositories need
 
 ### The security check needs a label

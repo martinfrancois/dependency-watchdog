@@ -113,6 +113,9 @@ review PRs, retries later CI failures within the attempt limit, and verifies clo
 fresh scan before marking their incidents resolved. A complete watchdog run also resolves any
 queued, review or blocked incident whose finding it no longer reports, so a problem the operator
 fixed by hand does not stay red; that incident receives one result message.
+A finding whose checks are undecided keeps its incident open. If a repair cannot be confirmed for
+that reason, the worker does not start another attempt. The next watchdog run with a definite result
+resolves or blocks the incident.
 
 Private incident records, prompts, CLI event logs, errors, results, and the last valid recovery
 settings live under `$XDG_STATE_HOME/dep-watchdog/recovery`, defaulting to

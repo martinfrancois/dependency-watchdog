@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { DEFAULTS } from "./config.ts";
+import { defaultDeps } from "./checks.ts";
+import { inspect } from "./diagnostics.ts";
 import { enqueue, incidents, readIncident, saveIncident, rememberRecoverySettings, rememberedRecoverySettings, resolveExecutable, recoveryDirectory, retryIncident, writePrivate } from "./recovery-store.ts";
 import { executeCodex, verifyResult, runRecovery, LOCK_STARTUP_GRACE_MS, queueWatchdogFailure, notifyIncident, refreshReview, reconcileIncidents } from "./recovery-runtime.ts";
-import { makeIncident, type RecoveryResult } from "./recovery.ts";
+import { makeIncident, statusMessage, type RecoveryResult } from "./recovery.ts";
 
 const finding = { id: "x", repo: "o/r", kind: "failing", url: "https://github.com/o/r/pull/1" };
 const result: RecoveryResult = { category: "repository", outcome: "review", summary: "fixed", prUrls: ["https://github.com/o/r/pull/2"], tests: ["test"], deployedRevision: null, verification: [] };
@@ -346,6 +348,44 @@ test("a complete run resolves incidents whose findings are gone and leaves the r
     assert.equal(readIncident(review.key)!.status, "review");
     assert.equal(readIncident(active.key)!.status, "investigating", "a running worker owns its incident");
     assert.deepEqual(notified.sort(), ["blocked-gone", "queued-gone"]);
+  } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("undecided checks neither resolve an incident nor start another investigation", async () => {
+  const dir = mkdtempSync("/var/tmp/watchdog-undecided-test-"); const prior = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = dir;
+  try {
+    const id = "main-broken:o/r:c1";
+    const settings = { ...DEFAULTS, checks: { ...DEFAULTS.checks, securityPrs: false, failingPrs: false, lockfileRefresh: false, staleExclusions: false } };
+    const scan = (conclusion: string | null) => inspect(settings, { owners: ["o"], repos: ["o/r"], excluded: [] }, { seen: { [id]: { first: 1, notified: Date.now() } } }, {
+      ...defaultDeps, gh: async <T>() => ({ default_branch: "main" }) as T, checkStatus: async () => [{ name: "ci", conclusion }],
+      recentCommits: async () => [{ sha: "c1", message: "chore(deps): x", author: "renovate[bot]", date: "2026-01-01T00:00:00Z", url: "u" }],
+    });
+    const notified: string[] = [];
+    const notify = async (incident: { status: string }): Promise<void> => { notified.push(incident.status); };
+    const incident = makeIncident({ ...finding, id }); incident.status = "review"; incident.result = { ...result }; incident.attempts = 1; saveIncident(incident);
+    let scans = 0;
+    const merged = (conclusion: string | null) => async (c: string): Promise<string> => {
+      if (c === "gh") return '{"state":"MERGED","statusCheckRollup":[]}';
+      scans++; return JSON.stringify(await scan(conclusion));
+    };
+
+    await reconcileIncidents(await scan(null), notify);
+    const waiting = readIncident(incident.key)!;
+    for (let i = 0; i < 2; i++) await refreshReview(waiting, DEFAULTS.recovery, merged(null));
+    saveIncident(waiting);
+    await reconcileIncidents(await scan(null), notify);
+    assert.equal(readIncident(incident.key)!.status, "review");
+    assert.equal(readIncident(incident.key)!.attempts, 1);
+    assert.equal(scans, 1, "the worker must not scan again every minute while it waits");
+    assert.deepEqual(notified, []);
+
+    await reconcileIncidents(await scan("failure"), notify);
+    const failedAgain = readIncident(incident.key)!;
+    assert.equal(failedAgain.status, "blocked", "a definite failure is not hidden");
+    assert.match(statusMessage(failedAgain), /could not complete the repair[^]*still reports the incident/);
+    await reconcileIncidents(await scan("success"), notify);
+    assert.equal(readIncident(incident.key)!.status, "resolved");
+    assert.deepEqual(notified, ["resolved"]);
   } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
 });
 

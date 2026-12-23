@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { processIncident, type WorkerIO } from "./recovery-worker.ts";
-import { makeIncident, type Incident } from "./recovery.ts";
+import { ChecksUndecided, makeIncident, statusMessage, type Incident } from "./recovery.ts";
+import { refreshReview } from "./recovery-runtime.ts";
 import { DEFAULTS } from "./config.ts";
 const fresh = () => makeIncident({ id: "x", repo: "o/r", kind: "failing", url: "https://github.com/o/r" });
 const result = { category: "repository", outcome: "review", summary: "fixed", prUrls: ["https://github.com/o/r/pull/2"], tests: ["npm test"], deployedRevision: null, verification: [] };
@@ -16,6 +17,28 @@ test("failed verification retries and eventually reports red blocked", async () 
   const incident = fresh();
   await processIncident(incident, DEFAULTS.recovery, io({ verify: async () => { throw new Error("still fails"); } }));
   assert.equal(incident.status, "blocked"); assert.equal(incident.attempts, 2); assert.equal(incident.error, "still fails");
+});
+test("undecided checks are not a failed repair", async () => {
+  const incident = fresh(); let executions = 0; const messages: string[] = [];
+  await processIncident(incident, DEFAULTS.recovery, io({
+    execute: async () => { executions++; return { ...result, outcome: "resolved", prUrls: [], verification: ["scan"] }; },
+    verify: async () => { throw new ChecksUndecided("pending"); },
+    notify: async (i) => { messages.push(statusMessage(i).split("\n")[0]!); },
+  }));
+  assert.equal(executions, 1);
+  assert.deepEqual([incident.status, incident.awaitingChecks], ["review", true]);
+  assert.deepEqual(messages, ["🟡 Codex is investigating", "🟡 Codex is done, but checks have not confirmed the result yet"]);
+});
+test("undecided checks leave an open repair PR in review, where its own checks are followed", async () => {
+  const incident = fresh(); const messages: string[] = [];
+  await processIncident(incident, DEFAULTS.recovery, io({
+    verify: async () => { throw new ChecksUndecided("pending"); },
+    notify: async (i) => { messages.push(statusMessage(i).split("\n")[0]!); },
+  }));
+  assert.deepEqual([incident.status, incident.awaitingChecks, incident.attempts], ["review", undefined, 1]);
+  assert.equal(messages.at(-1), "🟡 Codex prepared a fix for review");
+  await refreshReview(incident, DEFAULTS.recovery, async () => '{"state":"OPEN","statusCheckRollup":[{"conclusion":"FAILURE"}]}');
+  assert.equal(incident.status, "queued");
 });
 test("Codex declared blockers stop without retrying rejected actions", async () => {
   const incident = fresh();
