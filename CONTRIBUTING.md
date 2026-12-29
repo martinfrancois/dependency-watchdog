@@ -43,7 +43,8 @@ open a pull request, a draft is fine; if neither happens within 7 days of that r
 unassigns you so someone else can take the issue. Once you have an open or merged pull request for
 the issue, there are no reminders. If your pull request is closed without merging, the 14 days start
 again from that day. The [claim reminders workflow](.github/workflows/claim-reminders.yml) sets both
-waiting times. If you stop working on an issue, say so in a comment so someone else can take it.
+waiting times. If you stop working on an issue, comment `/untake` on a line of its own. The bot
+unassigns you so someone else can take it.
 
 A pull request that closes an issue its author doesn't hold, or one that another open pull request
 already addresses, gets a comment and the `claim conflict` label.
