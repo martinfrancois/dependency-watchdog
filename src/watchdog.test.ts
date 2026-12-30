@@ -161,7 +161,7 @@ describe("state persistence", () => {
 
   test("round-trips what was saved", () => {
     withStateDir();
-    const state: State = { seen: { a: { first: 1, notified: 2 } }, baselines: { "o/r": 3 } };
+    const state: State = { seen: { a: { first: 1, notified: 2 } } };
     saveState(state);
     assert.deepEqual(loadState(), state);
   });

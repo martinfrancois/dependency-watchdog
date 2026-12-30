@@ -152,7 +152,6 @@ export async function automergePrsFailing(
 export async function refreshMissing(
   repo: string,
   settings: Settings,
-  _baselineMs: number | null = null,
   deps: Deps = defaultDeps,
   reported: Reported = nothingReported,
 ): Promise<Finding[]> {

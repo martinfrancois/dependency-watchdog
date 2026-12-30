@@ -43,7 +43,7 @@ async function inspectRepo(repo: string, settings: Settings, deps: Deps, cache: 
   const implementations: Record<keyof Checks, () => Promise<Finding[]>> = {
     securityPrs: () => securityPrsStuck(repo, settings, observed),
     failingPrs: () => automergePrsFailing(repo, settings, observed, reported),
-    lockfileRefresh: () => refreshMissing(repo, settings, null, observed, reported),
+    lockfileRefresh: () => refreshMissing(repo, settings, observed, reported),
     staleExclusions: () => staleExclusions(repo, settings, observed),
     defaultBranchBroken: async () => {
       const metadata = await observed.gh<{ default_branch: string }>(`repos/${repo}`);
