@@ -237,44 +237,6 @@ export async function recentCommits(
 }
 
 /**
- * Whether the platform itself requires a branch to be up to date before merging.
- *
- * Where it does, the base that was checked is always the base that lands, so a dependency update
- * cannot break the default branch by merging green against a stale base. Repositories that turn
- * this off trade that guarantee for not spending a CI run on every rebase, and it is exactly those
- * that need watching instead.
- *
- * Errors resolve to false, which means "watch it". Failing towards checking is the safe direction:
- * the cost is one extra API call, where the cost of wrongly skipping is a broken branch nobody
- * hears about.
- */
-export async function strictChecksRequired(
-  repo: string,
-  runner: Runner = defaultRunner,
-): Promise<boolean> {
-  type Ruleset = { id: number };
-  type Full = {
-    rules?: {
-      type: string;
-      parameters?: { strict_required_status_checks_policy?: boolean };
-    }[];
-  };
-  try {
-    const list = await gh<Ruleset[]>(`repos/${repo}/rulesets`, { runner });
-    for (const { id } of list || []) {
-      const full = await gh<Full>(`repos/${repo}/rulesets/${id}`, { runner });
-      for (const rule of full.rules || []) {
-        if (rule.type !== "required_status_checks") continue;
-        if (rule.parameters?.strict_required_status_checks_policy === true) return true;
-      }
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-/**
  * Whether the repository commits a lockfile at all, anywhere in the tree.
  *
  * A repository with no lockfile has nothing for lockFileMaintenance to refresh, so the absence of

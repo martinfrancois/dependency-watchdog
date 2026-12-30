@@ -10,7 +10,6 @@ import {
   hasLockfile,
   openPullRequests,
   recentCommits,
-  strictChecksRequired,
   toCheckRuns,
 } from "./github.ts";
 import type { CheckRun } from "./types.ts";
@@ -296,51 +295,6 @@ describe("recentCommits", () => {
     await recentCommits("o/r", "release/1.x", 7, async (_c, args) => { calls.push(args); return { stdout: "[]" }; });
     assert.ok(calls[0]![1]!.includes("sha=release%2F1.x"), calls[0]![1]!);
     assert.ok(calls[0]![1]!.includes("per_page=7"));
-  });
-});
-
-describe("strictChecksRequired", () => {
-  const runner = (byPath: Record<string, unknown>) => async (_c: string, args: string[]) => {
-    const path = args[1]!;
-    const key = Object.keys(byPath).find((k) => path.includes(k));
-    if (!key) throw new Error(`unexpected ${path}`);
-    return { stdout: JSON.stringify(byPath[key]) };
-  };
-
-  test("true when a ruleset requires branches to be up to date", async () => {
-    const out = await strictChecksRequired("o/r", runner({
-      "rulesets/1": { rules: [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true } }] },
-      "rulesets": [{ id: 1 }],
-    }));
-    assert.equal(out, true);
-  });
-
-  test("false when the policy is off", async () => {
-    const out = await strictChecksRequired("o/r", runner({
-      "rulesets/1": { rules: [{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: false } }] },
-      "rulesets": [{ id: 1 }],
-    }));
-    assert.equal(out, false);
-  });
-
-  test("false when there is no ruleset at all", async () => {
-    const out = await strictChecksRequired("o/r", runner({ "rulesets": [] }));
-    assert.equal(out, false);
-  });
-
-  test("false when a ruleset has no status-check rule", async () => {
-    const out = await strictChecksRequired("o/r", runner({
-      "rulesets/1": { rules: [{ type: "deletion" }] },
-      "rulesets": [{ id: 1 }],
-    }));
-    assert.equal(out, false);
-  });
-
-  test("false when the lookup fails", async () => {
-    // Deliberate direction: an error means "watch this repository". Failing the other way would
-    // silently drop a repository out of coverage, which looks identical to nothing being wrong.
-    const out = await strictChecksRequired("o/r", async () => { throw new Error("403"); });
-    assert.equal(out, false);
   });
 });
 
