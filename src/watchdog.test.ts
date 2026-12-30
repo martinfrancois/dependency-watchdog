@@ -381,4 +381,52 @@ describe("handleFailure", () => {
       process.exitCode = 0;
     }
   });
+
+  test("queues a watchdog-failure incident from remembered recovery settings when config.json is invalid", async (t) => {
+    // The secrets can also come from the environment, and a test must not reach the real notifiers.
+    t.mock.method(globalThis, "fetch", async () => new Response("{}"));
+    const { DEFAULTS } = await import("./config.ts");
+    const { incidents, rememberRecoverySettings } = await import("./recovery-store.ts");
+    const { mkdirSync } = await import("node:fs");
+    const dir = mkdtempSync("/var/tmp/watchdog-failure-test-");
+    const priorConfig = process.env.DEP_WATCHDOG_CONFIG_DIR;
+    const priorState = process.env.XDG_STATE_HOME;
+    const priorRecovery = process.env.DEP_WATCHDOG_RECOVERY;
+    const { restore } = capture();
+    try {
+      const configDir = path.join(dir, "config");
+      const stateDir = path.join(dir, "state");
+      mkdirSync(configDir, { recursive: true });
+      process.env.DEP_WATCHDOG_CONFIG_DIR = configDir;
+      process.env.XDG_STATE_HOME = stateDir;
+      delete process.env.DEP_WATCHDOG_RECOVERY;
+      rememberRecoverySettings({
+        ...DEFAULTS.recovery,
+        enabled: true,
+        codexCommand: process.execPath,
+        watchdogRepo: "o/watchdog",
+      });
+      writeFileSync(path.join(configDir, "config.json"), "{");
+
+      await handleFailure(new Error("config.json is not valid JSON"));
+
+      const queued = incidents();
+      assert.equal(queued.length, 1);
+      assert.equal(queued[0]!.finding.id, "watchdog-failure:o/watchdog");
+      assert.equal(queued[0]!.finding.kind, "dependency watchdog could not complete a run");
+      assert.equal(queued[0]!.finding.repo, "o/watchdog");
+      assert.match(queued[0]!.finding.title ?? "", /config\.json is not valid JSON/);
+      assert.equal(process.exitCode, 1);
+    } finally {
+      restore();
+      process.exitCode = 0;
+      if (priorConfig === undefined) delete process.env.DEP_WATCHDOG_CONFIG_DIR;
+      else process.env.DEP_WATCHDOG_CONFIG_DIR = priorConfig;
+      if (priorState === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = priorState;
+      if (priorRecovery === undefined) delete process.env.DEP_WATCHDOG_RECOVERY;
+      else process.env.DEP_WATCHDOG_RECOVERY = priorRecovery;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
