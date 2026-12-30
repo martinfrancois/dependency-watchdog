@@ -54,16 +54,25 @@ if grep -qE '^[A-Za-z_][A-Za-z0-9_]*=.*PLACEHOLDER' "$SECRETS"; then
 fi
 say "config present"
 
-# Resolve the Telegram chat id if it is still AUTO.
-if grep -q '^TELEGRAM_CHAT_ID=AUTO' "$SECRETS"; then
+# Resolve the Telegram chat id if it is still AUTO. Trailing whitespace and CRLF
+# count as AUTO too, so detection and replacement use the same pattern.
+if grep -qE '^TELEGRAM_CHAT_ID=AUTO[[:space:]]*$' "$SECRETS"; then
   say "resolving Telegram chat id ..."
-  token="$(grep '^TELEGRAM_BOT_TOKEN=' "$SECRETS" | cut -d= -f2-)"
   chat="$(node -e '
-    import(process.argv[1] + "/src/notify.ts")
-      .then(async (m) => process.stdout.write(await m.resolveChatId(process.argv[2])))
-      .catch((e) => { console.error(e.message); process.exit(1); })
-  ' "$REPO_DIR" "$token")" || die "Could not resolve the chat id. Send your bot a message first."
-  sed -i.bak "s|^TELEGRAM_CHAT_ID=AUTO$|TELEGRAM_CHAT_ID=$chat|" "$SECRETS" && rm -f "$SECRETS.bak"
+    import("node:url").then(async ({ pathToFileURL }) => {
+      const root = process.argv[1];
+      const { loadSecrets } = await import(pathToFileURL(root + "/src/config.ts").href);
+      const { resolveChatId } = await import(pathToFileURL(root + "/src/notify.ts").href);
+      const token = loadSecrets({ required: false }).TELEGRAM_BOT_TOKEN;
+      if (!token || token === "PLACEHOLDER") {
+        throw new Error("TELEGRAM_BOT_TOKEN is unset. Put it in config.env or the environment.");
+      }
+      process.stdout.write(await resolveChatId(token));
+    }).catch((e) => { console.error(e.message); process.exit(1); })
+  ' "$REPO_DIR")" || die "Could not resolve the chat id. Send your bot a message first."
+  sed -i.bak -E "s|^TELEGRAM_CHAT_ID=AUTO[[:space:]]*$|TELEGRAM_CHAT_ID=$chat|" "$SECRETS" && rm -f "$SECRETS.bak"
+  grep -qE "^TELEGRAM_CHAT_ID=${chat}[[:space:]]*$" "$SECRETS" ||
+    die "Could not write the resolved chat id to $SECRETS."
   say "chat id resolved: $chat"
 fi
 
