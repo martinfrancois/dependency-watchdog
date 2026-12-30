@@ -19,7 +19,9 @@ test("active and review incidents do not launch duplicate agents", () => {
 });
 test("the prompt requires watchdog repair, redeployment, and verification", () => {
   const prompt = recoveryPrompt(makeIncident(finding), options);
-  for (const part of ["redeploy", "independent", "MUST NOT merge", "untrusted", "MUST NOT disable", "allowWatchdogMerge=true"]) assert.ok(prompt.includes(part), part);
+  for (const part of ["redeploy", "independent", "MUST NOT merge", "untrusted", "MUST NOT disable", "allowWatchdogMerge=true", "Never use --no-verify or bypass configured Git hooks or guards."]) assert.ok(prompt.includes(part), part);
+  assert.equal(prompt.includes("AGENT_GUARD_APPROVE"), false);
+  assert.equal(prompt.includes("CLAUDECODE"), false);
 });
 test("yellow means investigating or review; blocked work is red", () => {
   const incident = makeIncident(finding);
