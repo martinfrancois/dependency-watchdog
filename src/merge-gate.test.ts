@@ -22,7 +22,7 @@ test("live gate collects checks and bot threads without accepting partial eviden
 test("billing fallback reads explicit annotations and still refuses bot findings", async () => {
   const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false } });
   const actor = { login: "reviewer[bot]", __typename: "Bot" };
-  const review = { reviewThreads: page([{ isResolved: false, comments: page([{ author: actor }]) }]), reviews: page([{ state: "CHANGES_REQUESTED", author: actor }, { state: "COMMENTED", author: actor }]), comments: page([{ author: actor, body: "2 issues found" }]) };
+  const review = { reviewThreads: page([{ isResolved: false, comments: page([{ author: actor }]) }]), reviews: page([{ state: "CHANGES_REQUESTED", author: actor, body: "" }, { state: "COMMENTED", author: actor, body: "" }]), comments: page([{ author: actor, body: "2 issues found" }]) };
   const run = async (args: string[]) => {
     if (args.includes("user")) return '{"login":"owner"}';
     if (args[0] === "pr") return JSON.stringify({ state: "OPEN", headRefOid: "abc", statusCheckRollup: [{ name: "test", conclusion: "FAILURE", detailsUrl: "https://github.com/owner/watchdog/actions/runs/1/job/2" }] });
@@ -34,9 +34,23 @@ test("billing fallback reads explicit annotations and still refuses bot findings
   assert.equal(blocked.allowed, false); assert.ok(blocked.reasons.some((r) => r.includes("Bot review")));
   assert.ok(!blocked.reasons.some((r) => r.startsWith("test:")));
   review.reviewThreads.nodes[0]!.isResolved = true;
-  review.reviews.nodes.push({ state: "APPROVED", author: actor });
+  review.reviews.nodes.push({ state: "APPROVED", author: actor, body: "" });
   review.comments.nodes[0]!.body = "No findings remain";
   assert.equal((await inspectMergeGate("owner/watchdog", 2, true, run)).allowed, true);
   review.reviewThreads.nodes[0]!.comments.pageInfo.hasNextPage = true;
   assert.equal((await inspectMergeGate("owner/watchdog", 2, true, run)).allowed, false);
+});
+
+test("bot findings in a review body block the gate", async () => {
+  const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const actor = { login: "reviewer[bot]", __typename: "Bot" };
+  const review = { reviewThreads: page([]), reviews: page([{ state: "COMMENTED", author: actor, body: "[P1] Potential bug in parser" as string | null }]), comments: page([]) };
+  const run = async (args: string[]) => args.includes("user") ? '{"login":"owner"}' : args[0] === "pr" ? '{"state":"OPEN","headRefOid":"abc","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}]}' : JSON.stringify({ data: { repository: { pullRequest: review } } });
+  const blocked = await inspectMergeGate("owner/watchdog", 2, false, run);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.reasons.some((r) => r.includes("Bot comments contain findings")));
+  review.reviews.nodes[0]!.body = "";
+  assert.equal((await inspectMergeGate("owner/watchdog", 2, false, run)).allowed, true);
+  review.reviews.nodes[0]!.body = null;
+  assert.equal((await inspectMergeGate("owner/watchdog", 2, false, run)).allowed, false);
 });
