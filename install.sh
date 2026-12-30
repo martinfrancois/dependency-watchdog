@@ -25,6 +25,8 @@ die() { printf '\n✗ %s\n' "$*" >&2; exit 1; }
 echo "Installing from $REPO_DIR"
 
 command -v node >/dev/null || die "node is not on PATH. Node 26+ is required."
+node_major="$(node -p 'Number(process.versions.node.split(".")[0])')"
+[ "$node_major" -ge 26 ] || die "Node 26+ is required; found $(node --version)."
 command -v gh   >/dev/null || die "the GitHub CLI (gh) is not on PATH."
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth login"
 say "node $(node --version), gh authenticated"
