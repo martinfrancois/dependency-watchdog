@@ -105,7 +105,7 @@ export async function verifyResult(incident: Incident, result: RecoveryResult, s
     }
     for (const url of result.prUrls) {
       const expected = result.category === "watchdog" ? settings.watchdogRepo : incident.finding.repo;
-      if (!url.startsWith(`https://github.com/${expected}/pull/`)) throw new Error("PR targets the wrong repository");
+      if (!url.toLowerCase().startsWith(`https://github.com/${expected.toLowerCase()}/pull/`)) throw new Error("PR targets the wrong repository");
       const pr = JSON.parse(await run("gh", ["pr", "view", url, "--json", "state,url,headRefOid,statusCheckRollup,isCrossRepository,headRepositoryOwner,mergeCommit"])) as PullRequest;
       if (result.outcome === "review") {
         if (pr.state !== "OPEN") throw new Error("Review PR is not open");
