@@ -31,12 +31,12 @@ export async function inspectMergeGate(repo: string, number: number, localChecks
   if (!owner || !name || !Number.isInteger(number) || number < 1) throw new Error("Expected owner/repo and a PR number");
   const user = JSON.parse(await run(["api", "user"])) as { login: string };
   const pr = JSON.parse(await run(["pr", "view", String(number), "--repo", repo, "--json", "state,headRefOid,statusCheckRollup"])) as { state: string; headRefOid: string; statusCheckRollup: { name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string }[] };
-  const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}nodes{isResolved comments(first:100){pageInfo{hasNextPage}nodes{author{login __typename}}}}}reviews(first:100){pageInfo{hasNextPage}nodes{state author{login __typename}}}comments(first:100){pageInfo{hasNextPage}nodes{body author{login __typename}}}}}}`;
+  const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage}nodes{isResolved comments(first:100){pageInfo{hasNextPage}nodes{author{login __typename}}}}}reviews(first:100){pageInfo{hasNextPage}nodes{state body author{login __typename}}}comments(first:100){pageInfo{hasNextPage}nodes{body author{login __typename}}}}}}`;
   type Actor = { login: string; __typename?: string } | null;
   type Page<T> = { pageInfo: { hasNextPage: boolean }; nodes: T[] };
   const review = (JSON.parse(await run(["api", "graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`])) as { data: { repository: { pullRequest: {
     reviewThreads: Page<{ isResolved: boolean; comments: Page<{ author: Actor }> }>;
-    reviews: Page<{ state: string; author: Actor }>;
+    reviews: Page<{ state: string; body: string; author: Actor }>;
     comments: Page<{ body: string; author: Actor }>;
   } } } }).data.repository.pullRequest;
   const bot = (actor: Actor): boolean => actor?.__typename === "Bot" || Boolean(actor?.login.endsWith("[bot]"));
@@ -59,7 +59,7 @@ export async function inspectMergeGate(repo: string, number: number, localChecks
   return evaluateGate({ authenticatedLogin: user.login, owner, head: pr.headRefOid, state: pr.state, checks,
     unresolvedBotThreads: review.reviewThreads.nodes.filter((t) => !t.isResolved && t.comments.nodes.some((c) => bot(c.author))).length,
     botChangesRequested: [...latestReviews.values()].filter((s) => s === "CHANGES_REQUESTED").length,
-    botComments: review.comments.nodes.filter((c) => bot(c.author)).map((c) => c.body),
+    botComments: [...review.comments.nodes.filter((c) => bot(c.author)).map((c) => c.body), ...review.reviews.nodes.filter((r) => bot(r.author) && r.body?.trim()).map((r) => r.body)],
     truncated: review.reviewThreads.pageInfo.hasNextPage || review.reviews.pageInfo.hasNextPage || review.comments.pageInfo.hasNextPage || review.reviewThreads.nodes.some((t) => t.comments.pageInfo.hasNextPage),
   }, localChecksPassed);
 }

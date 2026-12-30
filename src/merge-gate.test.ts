@@ -40,3 +40,15 @@ test("billing fallback reads explicit annotations and still refuses bot findings
   review.reviewThreads.nodes[0]!.comments.pageInfo.hasNextPage = true;
   assert.equal((await inspectMergeGate("owner/watchdog", 2, true, run)).allowed, false);
 });
+
+test("bot findings in a review body block the gate", async () => {
+  const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const actor = { login: "reviewer[bot]", __typename: "Bot" };
+  const review = { reviewThreads: page([]), reviews: page([{ state: "COMMENTED", author: actor, body: "[P1] Potential bug in parser" }]), comments: page([]) };
+  const run = async (args: string[]) => args.includes("user") ? '{"login":"owner"}' : args[0] === "pr" ? '{"state":"OPEN","headRefOid":"abc","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}]}' : JSON.stringify({ data: { repository: { pullRequest: review } } });
+  const blocked = await inspectMergeGate("owner/watchdog", 2, false, run);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.reasons.some((r) => r.includes("Bot comments contain findings")));
+  review.reviews.nodes[0]!.body = "";
+  assert.equal((await inspectMergeGate("owner/watchdog", 2, false, run)).allowed, true);
+});
