@@ -6,7 +6,7 @@ import { inspect, deliver, forgetUnconfirmed, safeError, type Report } from "./d
 import { discoverRepos } from "./discovery.ts";
 import { pingHealthchecks, sendTelegram } from "./notify.ts";
 import { enqueue, rememberRecoverySettings } from "./recovery-store.ts";
-import { notifyIncident, queueWatchdogFailure, reconcileIncidents } from "./recovery-runtime.ts";
+import { notifyIncident, queueWatchdogFailure, readRecoverySettings, reconcileIncidents } from "./recovery-runtime.ts";
 import type { Finding, State } from "./types.ts";
 
 
@@ -180,7 +180,7 @@ export async function handleFailure(error: unknown): Promise<void> {
   if (!isReadOnly() && !(error instanceof ConfigDirUnset)) {
     if (process.env.DEP_WATCHDOG_RECOVERY !== "1") {
       try {
-        const settings = loadSettings().recovery;
+        const settings = readRecoverySettings();
         if (settings.enabled) await notifyIncident(queueWatchdogFailure(error, settings));
       } catch (recoveryError) { console.error(safeError(recoveryError)); }
     }

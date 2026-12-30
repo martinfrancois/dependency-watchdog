@@ -184,7 +184,7 @@ export async function reconcileIncidents(report: { complete: boolean; findings: 
     try { await notify(incident); } catch (error) { console.error(safeError(error)); }
   }
 }
-function readRecoverySettings(): RecoverySettings {
+export function readRecoverySettings(): RecoverySettings {
   try {
     const settings = loadSettings().recovery;
     rememberRecoverySettings(settings);
