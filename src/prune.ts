@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Propose validated PRs removing matured release-age exemptions.
  * A scheduled job avoids making the passage of time fail an unrelated commit's CI.
