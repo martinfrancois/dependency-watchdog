@@ -114,6 +114,25 @@ test("a timed-out Codex result is rejected even when shutdown exits successfully
   } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("verifyResult compares pull request repository URLs case-insensitively", async () => {
+  const settings = { ...DEFAULTS.recovery, watchdogRepo: "MyOrg/Watchdog", watchdogCheckout: "/opt/watchdog", allowWatchdogMerge: true };
+  await verifyResult(
+    makeIncident({ ...finding, repo: "MyOrg/MyRepo" }),
+    { ...result, prUrls: ["https://github.com/myorg/myrepo/pull/2"] },
+    settings,
+    async () => '{"state":"OPEN","statusCheckRollup":[]}',
+  );
+  await assert.rejects(
+    verifyResult(
+      makeIncident({ ...finding, repo: "MyOrg/MyRepo" }),
+      { ...result, prUrls: ["https://github.com/otherorg/myrepo/pull/2"] },
+      settings,
+      async () => '{"state":"OPEN","statusCheckRollup":[]}',
+    ),
+    /wrong repository/,
+  );
+});
+
 test("verification checks PR destination, state, CI, and fresh deployed scans", async () => {
   const incident = makeIncident(finding);
   const settings = { ...DEFAULTS.recovery, watchdogRepo: "o/watchdog", watchdogCheckout: "/opt/watchdog", allowWatchdogMerge: true };
