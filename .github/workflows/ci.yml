@@ -49,14 +49,36 @@ jobs:
 
       - name: Check the entry points still start
         # Catches the class of mistake where a refactor leaves a module importable but unrunnable.
-        # Both exit non-zero without configuration, which is the expected and correct behaviour.
+        # Each command must reach its own config or validation error, or print [] for recovery
+        # status. The whole output is compared, because the stack trace of an uncaught error
+        # contains the expected message too.
         env:
           DEP_WATCHDOG_CONFIG_DIR: ${{ runner.temp }}/dep-watchdog-config
+          XDG_STATE_HOME: ${{ runner.temp }}/dep-watchdog-state
         run: |
-          mkdir -p "$DEP_WATCHDOG_CONFIG_DIR"
-          set +e
-          node src/cli-watchdog.ts --dry-run 2>&1 | head -3
-          node src/cli-prune.ts --dry-run 2>&1 | head -3
+          mkdir -p "$DEP_WATCHDOG_CONFIG_DIR" "$XDG_STATE_HOME"
+          failed=0
+          check() {
+            local expected_status="$1" expected="$2" output status=0
+            shift 2
+            output="$("$@" 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if [ "$status" -ne "$expected_status" ] || [ "$output" != "$expected" ]; then
+              echo "'$*' exited $status. Expected exit $expected_status and only this output: $expected" >&2
+              failed=1
+            fi
+          }
+          no_settings="No settings at $DEP_WATCHDOG_CONFIG_DIR/config.json. Copy config.example.json there."
+          check 1 "$no_settings" node src/cli-watchdog.ts --dry-run
+          check 1 "$no_settings" node src/cli-prune.ts --dry-run
+          check 1 "$no_settings" node src/cli-notifications.ts --dry-run
+          check 0 "[]" node src/cli-recovery.ts --status
+          check 1 "Expected owner/repo and a PR number" node src/cli-merge-gate.ts
+          check 1 'Expected a GitHub account name, got ""' \
+            env GITHUB_REPOSITORY_OWNER= node src/cli-tumbleweed-mirror.ts --dry-run
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
           echo "entry points loaded"
 
       - name: Validate the systemd units

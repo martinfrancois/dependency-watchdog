@@ -55,19 +55,28 @@ You need Node 26 and pnpm. These are the steps CI runs:
 
 ```bash
 export DEP_WATCHDOG_CONFIG_DIR="$(mktemp -d)"
+export XDG_STATE_HOME="$(mktemp -d)"
 pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm test
 node src/cli-watchdog.ts --dry-run
 node src/cli-prune.ts --dry-run
+node src/cli-notifications.ts --dry-run
+node src/cli-recovery.ts --status
+node src/cli-merge-gate.ts
+GITHUB_REPOSITORY_OWNER= node src/cli-tumbleweed-mirror.ts --dry-run
 units="$(mktemp -d)"
 for f in systemd/*; do sed "s|__REPO_DIR__|$PWD|g" "$f" > "$units/$(basename "$f")"; done
 (cd "$units" && for f in *; do systemd-analyze verify "./$f" || exit 1; done)
 bash -n install.sh
 ```
 
-The scratch `DEP_WATCHDOG_CONFIG_DIR` keeps the dry runs away from a real configuration. Without a
-`config.json` in it, both exit with an error, which only shows that they still start. `pnpm test`
+The scratch `DEP_WATCHDOG_CONFIG_DIR` keeps the entry points away from a real configuration, and
+the scratch `XDG_STATE_HOME` keeps recovery status away from real incident state. Without a
+`config.json`, the watchdog, prune and notification commands exit with a settings error. Merge gate
+and the mirror exit with their own validation error when the owner or pull request is missing.
+`cli-recovery.ts --status` prints `[]`. CI requires those outcomes and fails if any entry point
+crashes while starting. `pnpm test`
 fails below 80% line, branch or function coverage. A few tests skip themselves when something they
 need is missing: the prune service's sandbox test needs a running systemd user manager, and the uv
 tests need `python3` with `tomllib` (Python 3.11 or newer).
