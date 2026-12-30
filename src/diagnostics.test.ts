@@ -76,8 +76,8 @@ test("a failed lookup preserves notified incidents and invalidates unconfirmed s
 });
 
 test("a run that observed nothing keeps confirmed incidents and forgets unconfirmed sightings", () => {
-  const state: State = { seen: { confirmed: { first: 1, notified: 2 }, sighted: { first: 1, notified: null } }, baselines: { "o/r": 3 } };
-  assert.deepEqual(forgetUnconfirmed(state), { seen: { confirmed: { first: 1, notified: 2 } }, baselines: { "o/r": 3 } });
+  const state: State = { seen: { confirmed: { first: 1, notified: 2 }, sighted: { first: 1, notified: null } } };
+  assert.deepEqual(forgetUnconfirmed(state), { seen: { confirmed: { first: 1, notified: 2 } } });
 });
 
 test("reports all suppressed findings and the next reminder date", async () => {

@@ -203,10 +203,10 @@ describe("automergePrsFailing", () => {
 
 describe("refreshMissing", () => {
   test("does not infer stalled maintenance from missing commits", async () => {
-    assert.deepEqual(await refreshMissing("o/r", settings, Date.now() - 40 * DAY, deps()), []);
+    assert.deepEqual(await refreshMissing("o/r", settings, deps()), []);
   });
   test("reports an old open maintenance PR with its actual blocker", async () => {
-    const out = await refreshMissing("o/r", { ...settings, checks: { ...settings.checks, failingPrs: false } }, null, deps({
+    const out = await refreshMissing("o/r", { ...settings, checks: { ...settings.checks, failingPrs: false } }, deps({
       openPullRequests: async () => [pr({ head: { ref: "renovate/lock-file-maintenance", sha: "abc" }, created_at: ago(20 * DAY) })],
       checkStatus: async () => [{ name: "test", conclusion: "failure" }],
     }));
@@ -216,7 +216,7 @@ describe("refreshMissing", () => {
     assert.equal(out[0]!.failing?.[0]?.name, "test");
   });
   test("leaves recent maintenance PRs within the threshold", async () => {
-    assert.deepEqual(await refreshMissing("o/r", settings, null, deps({
+    assert.deepEqual(await refreshMissing("o/r", settings, deps({
       openPullRequests: async () => [pr({ head: { ref: "renovate/lock-file-maintenance", sha: "abc" } })],
     })), []);
   });
@@ -484,7 +484,7 @@ describe("refreshMissing and repositories without a lockfile", () => {
     // Maven, Gradle, Ansible and Python repositories here commit no lockfile, so lockFileMaintenance
     // has nothing to do and its silence is correct. Reporting it would fire forever on a third of
     // the fleet, which is how a channel stops being read.
-    const out = await refreshMissing("o/r", settings, Date.now() - 400 * DAY, deps({
+    const out = await refreshMissing("o/r", settings, deps({
       hasLockfile: async () => false,
       gh: async () => [] as never,
     }));
@@ -492,7 +492,7 @@ describe("refreshMissing and repositories without a lockfile", () => {
   });
 
   test("still reports a repository that does have one", async () => {
-    const out = await refreshMissing("o/r", settings, Date.now() - 400 * DAY, deps({
+    const out = await refreshMissing("o/r", settings, deps({
       hasLockfile: async () => true,
       gh: async () => [] as never,
     }));

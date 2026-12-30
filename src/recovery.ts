@@ -13,7 +13,7 @@ export type RecoveryResult = {
 export type Incident = {
   key: string; finding: Finding; status: "queued" | "investigating" | "review" | "resolved" | "blocked";
   createdAt: string; updatedAt: string; attempts: number; notifiedStatus?: string;
-  result?: RecoveryResult; error?: string; notificationError?: string; pid?: number; sessionId?: string;
+  result?: RecoveryResult; error?: string; notificationError?: string; pid?: number;
   /** Codex is done, but undecided checks keep a scan from confirming the result. */
   awaitingChecks?: boolean;
 };

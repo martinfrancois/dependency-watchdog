@@ -107,5 +107,4 @@ export type PullRequest = {
 
 export type State = {
   seen: Record<string, { first: number; notified: number | null }>;
-  baselines?: Record<string, number>;
 };
