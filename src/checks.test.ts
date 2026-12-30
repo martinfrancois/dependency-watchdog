@@ -125,7 +125,6 @@ const deps = (over: Partial<Deps> = {}): Deps => ({
   fileContents: async () => null,
   publishedAt: async () => null,
   recentCommits: async () => [],
-  strictChecksRequired: async () => false,
   hasLockfile: async () => true,
   ...over,
 });
@@ -379,14 +378,14 @@ describe("defaultBranchBroken", () => {
   const pass: CheckRun[] = [{ name: "test", conclusion: "success", steps: 4 }];
 
   /** commits newest-first, plus a per-sha verdict. */
-  const scenario = (commits: Commit[], status: Record<string, CheckRun[]>, strict = false) =>
+  const scenario = (commits: Commit[], status: Record<string, CheckRun[]>) =>
     deps({
       recentCommits: async () => commits,
       checkStatus: async (_r, sha) => status[sha] ?? [],
-      strictChecksRequired: async () => strict,
     });
 
   test("reports when a merged dependency commit left the branch red", async () => {
+    // Post-merge workflows also run in repositories with strict merge rules.
     const out = await defaultBranchBroken("o/r", settings,
       scenario([bump("dep1")], { dep1: fail }));
     assert.equal(out.length, 1);
@@ -423,13 +422,6 @@ describe("defaultBranchBroken", () => {
     const out = await defaultBranchBroken("o/r", settings,
       scenario([commit("human", "feat: rewrite the parser")], { human: fail }));
     assert.deepEqual(out, []);
-  });
-
-  test("checks the default branch even with strict rulesets", async () => {
-    // Post-merge workflows also run in repositories with strict merge rules.
-    const out = await defaultBranchBroken("o/r", settings,
-      scenario([bump("dep1")], { dep1: fail }, true));
-    assert.equal(out.length, 1);
   });
 
   test("does not fire on a billing-blocked branch", async () => {

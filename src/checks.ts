@@ -6,7 +6,6 @@ import {
   openPullRequests as realOpenPullRequests,
   hasLockfile as realHasLockfile,
   recentCommits as realRecentCommits,
-  strictChecksRequired as realStrictChecksRequired,
 } from "./github.ts";
 import { workspaceFileFor } from "./config.ts";
 import { describeUvEntry, isUvSettingsFile, maturedUvEntries, parseUvExclusions, uvCooldownMs } from "./uv.ts";
@@ -26,7 +25,6 @@ export type Deps = {
   fileContents: (repo: string, file: string) => Promise<string | null>;
   publishedAt: (entry: string) => Promise<number | null>;
   recentCommits: (repo: string, branch: string, limit?: number) => Promise<Commit[]>;
-  strictChecksRequired: (repo: string) => Promise<boolean>;
   hasLockfile: (repo: string) => Promise<boolean>;
 };
 
@@ -37,7 +35,6 @@ export const defaultDeps: Deps = {
   fileContents: (repo, file) => realFileContents(repo, file),
   publishedAt: (entry) => publishedAt(entry),
   recentCommits: (repo, branch, limit) => realRecentCommits(repo, branch, limit),
-  strictChecksRequired: (repo) => realStrictChecksRequired(repo),
   hasLockfile: (repo) => realHasLockfile(repo),
 };
 
