@@ -130,12 +130,13 @@ describe("loadSettings", () => {
     }
   });
 
-  test("clears contributions only when set to true, and rejects anything but a boolean", () => {
-    assert.equal(loadWith({ "config.json": "{}" }).loadSettings().notificationClearContributions, false);
-    const on = loadWith({ "config.json": JSON.stringify({ notificationClearContributions: true }) });
-    assert.equal(on.loadSettings().notificationClearContributions, true);
-    const text = loadWith({ "config.json": JSON.stringify({ notificationClearContributions: "false" }) });
-    assert.throws(() => text.loadSettings(), /notificationClearContributions/);
+  test("the optional notification rules are off unless set to true, and reject anything but a boolean", () => {
+    for (const key of ["notificationClearContributions", "notificationClearElsewhere"] as const) {
+      const withValue = (value: unknown) => loadWith({ "config.json": JSON.stringify({ [key]: value }) }).loadSettings();
+      assert.equal(loadWith({ "config.json": "{}" }).loadSettings()[key], false);
+      assert.equal(withValue(true)[key], true);
+      assert.throws(() => withValue("false"), new RegExp(key));
+    }
   });
 
   test("reports the position of malformed JSON", () => {

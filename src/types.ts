@@ -45,6 +45,7 @@ export type Settings = {
   checks: Checks;
   notificationClearAllRepos: string[];
   notificationClearContributions: boolean;
+  notificationClearElsewhere: boolean;
 };
 
 export type Secrets = {

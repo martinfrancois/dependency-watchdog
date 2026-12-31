@@ -101,6 +101,11 @@ export const DEFAULTS: Settings = {
    */
   notificationClearContributions: false,
   /**
+   * Whether the notification sweep clears pull requests the reader opened in other people's public
+   * repositories, while nobody there needs anything from the reader.
+   */
+  notificationClearElsewhere: false,
+  /**
    * Which checks to run.
    *
    * Disabled checks appear explicitly in the diagnostic report.
@@ -163,8 +168,8 @@ export function loadSettings(): Settings {
   for (const key of ["exclude", "notificationClearAllRepos"] as const) {
     if (!isRepoList(settings[key])) throw new Error(`${file}: "${key}" must list repositories as "owner/name"`);
   }
-  if (typeof settings.notificationClearContributions !== "boolean") {
-    throw new Error(`${file}: "notificationClearContributions" must be true or false`);
+  for (const key of ["notificationClearContributions", "notificationClearElsewhere"] as const) {
+    if (typeof settings[key] !== "boolean") throw new Error(`${file}: "${key}" must be true or false`);
   }
   if (typeof settings.recovery.enabled !== "boolean" || typeof settings.recovery.allowWatchdogMerge !== "boolean") {
     throw new Error("Recovery enabled and allowWatchdogMerge must be booleans");
