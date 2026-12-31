@@ -130,6 +130,14 @@ describe("loadSettings", () => {
     }
   });
 
+  test("clears contributions only when set to true, and rejects anything but a boolean", () => {
+    assert.equal(loadWith({ "config.json": "{}" }).loadSettings().notificationClearContributions, false);
+    const on = loadWith({ "config.json": JSON.stringify({ notificationClearContributions: true }) });
+    assert.equal(on.loadSettings().notificationClearContributions, true);
+    const text = loadWith({ "config.json": JSON.stringify({ notificationClearContributions: "false" }) });
+    assert.throws(() => text.loadSettings(), /notificationClearContributions/);
+  });
+
   test("reports the position of malformed JSON", () => {
     const m = loadWith({ "config.json": '{"owners":[' });
     assert.throws(() => m.loadSettings(), /is not valid JSON/);

@@ -40,12 +40,18 @@ const FULL_LISTING_MS = 15 * 60_000;
 /** How long a thread that carried a mention is protected after its last mention. */
 const MENTION_KEEP_MS = 90 * 86_400_000;
 
+/**
+ * Threads looked up at the same time. The first run after a rule was added looks up every listed
+ * thread, which one at a time can outlast the 15 minutes the service unit allows.
+ */
+const LOOKUPS_AT_ONCE = 5;
+
 export type Thread = {
   id: string;
   reason: string;
   updated_at: string;
   subject: { type: string; title: string; url: string | null };
-  repository: { full_name: string };
+  repository: { full_name: string; private?: boolean };
 };
 
 /**
@@ -63,7 +69,14 @@ export type Thread = {
  * activity.
  *
  * `clearAllRepos` is the lowercased list of repositories cleared entirely, as of the last run. A
- * repository added to it makes the next poll start over; see forNewRepos.
+ * repository added to it makes the next poll start over; see forNewRules.
+ *
+ * `contributions` is whether the last run cleared handled contributions. Turning that on makes the
+ * next poll start over too.
+ *
+ * `waiting` maps a thread kept because a person waits for an answer to when it was last looked up.
+ * The reader's answer often leaves the thread's updated_at as it was (56 of 116 threads measured in
+ * December 2026), so `decided` alone would keep an answered thread for good.
  *
  * `etag` is the first page's ETag from the last poll, and `listedAt` when the sweep last listed
  * the whole inbox.
@@ -75,6 +88,8 @@ export type SweepState = {
   decided?: Record<string, string>;
   mentioned?: Record<string, number>;
   clearAllRepos?: string[];
+  contributions?: boolean;
+  waiting?: Record<string, number>;
 };
 
 export type Response = { status: number; headers: Map<string, string>; body: string };
@@ -136,9 +151,14 @@ type Pull = {
   head?: { ref?: string };
   state?: "open" | "closed";
   closed_at?: string | null;
+  created_at?: string;
+  body?: string | null;
 };
+type Issue = { user?: { login?: string; type?: string } | null; state?: "open" | "closed" };
 /** An issue comment, review or review comment. Reviews carry submitted_at instead of created_at. */
 type Comment = {
+  url?: string;
+  reactions?: { "+1"?: number };
   user?: { login?: string; type?: string } | null;
   body?: string | null;
   created_at?: string;
@@ -175,13 +195,18 @@ const isPrunePr = (pr: Pull): boolean => pr.head?.ref?.startsWith(PRUNE_BRANCH_P
  *   the review bots that comment afterwards fill the inbox.
  * - "clear-all": any thread, of any type and for any reason, in a repository listed to be cleared
  *   entirely. Agents act as the reader there, so even a mention or review request is theirs.
+ * - "contribution": with `notificationClearContributions` on, activity in a public repository that
+ *   the reader's automation for contributors deals with. See classifyIssue and classifyContributorPr.
  * Other repositories are never classified, because there the same threads are someone else's work,
  * such as an upstream release that ships the reader's fix.
  */
-export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed" | "clear-all";
+export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed" | "clear-all" | "contribution";
 
-/** A thread's origin, with the pull request's comments when deciding it already fetched them. */
-export type Classified = { origin: Origin; comments?: Comment[] };
+/**
+ * A thread's origin, with the pull request's comments when deciding it already fetched them.
+ * `waiting` keeps the thread because a person on it waits for the reader's answer.
+ */
+export type Classified = { origin: Origin; comments?: Comment[]; waiting?: boolean };
 
 /**
  * Facts about the reader, looked up at most once per run and only when a thread needs them.
@@ -192,6 +217,7 @@ export type Reader = {
   login: () => Promise<string>;
   owns: (repo: string) => Promise<boolean>;
   clearsAll: (repo: string) => boolean;
+  clearsContributions: boolean;
 };
 
 /**
@@ -200,7 +226,12 @@ export type Reader = {
  * every later thread. A repository listed in `clearAll` matches by the full name GitHub reports for
  * the thread, which after a rename is the new name.
  */
-export function reader(owners: string[] = [], runner: Runner = defaultRunner, clearAll: string[] = []): Reader {
+export function reader(
+  owners: string[] = [],
+  runner: Runner = defaultRunner,
+  clearAll: string[] = [],
+  clearsContributions = false,
+): Reader {
   let value: Promise<string> | undefined;
   const login = () => (value ??= gh<{ login: string }>("user", { runner }).then((u) => u.login)
     .catch((error: unknown) => { value = undefined; throw error; }));
@@ -213,6 +244,7 @@ export function reader(owners: string[] = [], runner: Runner = defaultRunner, cl
       return listed.size > 0 ? listed.has(owner) : owner === (await login()).toLowerCase();
     },
     clearsAll: (repo) => everything.has(repo.toLowerCase()),
+    clearsContributions,
   };
 }
 
@@ -224,12 +256,18 @@ export async function classify(thread: Thread, me: Reader, runner: Runner = defa
   const url = thread.subject.url;
   const repo = thread.repository.full_name;
   if (me.clearsAll(repo)) return await me.owns(repo) ? { origin: "clear-all" } : null;
-  if (url === null || !["PullRequest", "Release"].includes(thread.subject.type) || !await me.owns(repo)) return null;
+  const contributions = me.clearsContributions && thread.repository.private === false;
+  const types = contributions ? ["PullRequest", "Release", "Issue"] : ["PullRequest", "Release"];
+  if (url === null || !types.includes(thread.subject.type) || !await me.owns(repo)) return null;
   try {
+    if (thread.subject.type === "Issue") return await classifyIssue(url, me, runner);
     if (thread.subject.type === "PullRequest") {
       const pr = await gh<Pull>(url, { runner });
       if (isDependencyBot(pr)) return { origin: "renovate" };
       if (isReleasePleasePr(pr)) return { origin: "release-pr" };
+      if (contributions && pr.user?.type !== "Bot" && pr.user?.login !== await me.login()) {
+        return await classifyContributorPr(repo, url, pr, me, runner);
+      }
       const prune = isPrunePr(pr);
       if (!prune && (pr.state !== "closed" || !pr.closed_at)) return null;
       const login = await me.login();
@@ -244,12 +282,105 @@ export async function classify(thread: Thread, me: Reader, runner: Runner = defa
     const pulls = await gh<Pull[]>(`repos/${repo}/commits/${sha}/pulls`, { runner });
     if (pulls.some((p) => isDependencyBot(p) || isReleasePleasePr(p))) return { origin: "release" };
     if (pulls.length === 0) return null;
+    if (contributions && pulls.some((p) => p.user?.type !== "Bot")) return { origin: "release" };
     const login = await me.login();
     return pulls.some((p) => p.user?.login === login) ? { origin: "release" } : null;
   } catch (error) {
     if (isGone(error)) return null;
     throw error;
   }
+}
+
+/**
+ * An issue the reader opened, or a closed one anybody opened. It is handled unless a person's
+ * comment waits for an answer. An open issue somebody else reported stays.
+ */
+async function classifyIssue(url: string, me: Reader, runner: Runner): Promise<Classified | null> {
+  const issue = await gh<Issue>(url, { runner });
+  const login = await me.login();
+  if (issue.user?.login !== login && issue.state !== "closed") return null;
+  const comments = await gh<Comment[]>(`${url}/comments?per_page=100`, { paginate: true, runner });
+  const open = unanswered(comments, login)
+    .filter((c) => !claimSettled(c, comments, login, issue.state === "closed"));
+  return { origin: "contribution", waiting: await anyWaiting(open, login, runner) };
+}
+
+/**
+ * A pull request another person opened. While it is open the reader's automation reviews it and
+ * reads its comments, so only a mention of the reader, in the description too, waits for an answer.
+ * Nothing watches it once it is closed, so any comment from then on does.
+ */
+async function classifyContributorPr(repo: string, url: string, pr: Pull, me: Reader, runner: Runner): Promise<Classified> {
+  const login = await me.login();
+  const description: Comment = { user: pr.user ?? null, body: pr.body ?? "", created_at: pr.created_at ?? "" };
+  const open = unanswered([description, ...await pullComments(repo, url, runner)], login)
+    .filter((c) => pr.state === "closed" && pr.closed_at
+      ? answeredSince([c], login, pr.closed_at)
+      : personMentions([c], login));
+  return { origin: "contribution", waiting: await anyWaiting(open, login, runner) };
+}
+
+/** NaN when the comment has no readable date. */
+const writtenAt = (comment: Comment): number => Date.parse(comment.submitted_at ?? comment.created_at ?? "");
+
+/**
+ * Other people's comments the reader has not commented after. A review without text, such as a bare
+ * approval, neither asks nor answers anything: its inline comments are in the list themselves. A
+ * comment without a readable date counts, and so does one written in the same second.
+ */
+export function unanswered(comments: Comment[], login: string): Comment[] {
+  const written = comments.filter((c) => c.body?.trim());
+  const last = Math.max(...written.filter((c) => c.user?.login === login).map(writtenAt).filter((at) => !Number.isNaN(at)), -Infinity);
+  return written.filter((c) => isPersonOtherThan(c, login) && !(writtenAt(c) < last));
+}
+
+/** `/take` or `/untake` at the start of a line, as the claim workflow reads them. */
+const CLAIM_COMMAND = /^[ \t]*\/[ \t\u00A0]*(?:un)?take(?![a-z0-9_/])/im;
+/** A request in plain words, a little wider than the ones the claim workflow answers. */
+const CLAIM_REQUEST = /\b(?:take|work on|pick up|grab|assign)\b.{0,20}\b(?:this|it|me|issue)\b/i;
+/**
+ * A whole sentence that asks for the issue and nothing else, such as "Can I take this?" or "Could you
+ * assign it to me?". "Can you take this?" asks the reader to do the work, so it is not one.
+ */
+const CLAIM_QUESTION = new RegExp("^\\W*(?:(?:hi|hey|hello)\\b[^,]*,\\s*)?(?:"
+  + "(?:can|could|may) i (?:please )?(?:take|work on|pick up|grab) (?:this|it)(?: one| issue)?"
+  + "|(?:can|could) you (?:please )?assign (?:me(?: to)? (?:this|it)(?: one| issue)?|(?:this|it)(?: one| issue)? to me)"
+  + ")(?:,? please)?\\s*\\?$", "i");
+
+/**
+ * Whether the claim workflow dealt with a comment that claims an issue or gives it up. The workflow
+ * names the commenter first, and marks its answer to a request in plain words `claim-hint`. Such an
+ * answer only settles the commenter's last comment before it. An answer that also names the reader
+ * hands the claim to them, for example on an issue without the labels that open it for
+ * contributors. A comment that asks anything besides the claim stays, since the workflow does not
+ * read the rest. On a closed issue there is nothing left to claim.
+ */
+export function claimSettled(comment: Comment, comments: Comment[], login: string, closed: boolean): boolean {
+  const body = comment.body ?? "";
+  const command = CLAIM_COMMAND.test(body);
+  if (!command && !CLAIM_REQUEST.test(body)) return false;
+  if (body.match(/[^.?!\n]*\?/g)?.some((question) => !CLAIM_QUESTION.test(question))) return false;
+  if (command && closed) return true;
+  const who = comment.user?.login?.toLowerCase();
+  const later = comments.filter((c) => c !== comment && writtenAt(c) >= writtenAt(comment))
+    .sort((a, b) => writtenAt(a) - writtenAt(b));
+  const answer = later.find((c) => c.user?.type === "Bot"
+    && /^(?:<!--.*?-->\s*)?@([A-Za-z0-9-]+)/.exec(c.body ?? "")?.[1]?.toLowerCase() === who);
+  if (!answer) return false;
+  const text = answer.body!.replace(/https?:\/\/\S+/g, "");
+  const askedLast = !later.slice(0, later.indexOf(answer)).some((c) => c.user?.login?.toLowerCase() === who);
+  const namesReader = new RegExp(`(?<![A-Za-z0-9-])${login.replace(/[^A-Za-z0-9-]/g, "")}(?![A-Za-z0-9-])`, "i").test(text);
+  return (command || (askedLast && text.startsWith("<!-- claim-hint:"))) && !namesReader;
+}
+
+/** Whether one of these comments lacks the reader's thumbs up, which marks one that needs no reply. */
+async function anyWaiting(comments: Comment[], login: string, runner: Runner): Promise<boolean> {
+  for (const { url, reactions } of comments) {
+    if (!url || !reactions?.["+1"]) return true;
+    const given = await gh<{ user?: { login?: string } | null }[]>(`${url}/reactions?content=%2B1&per_page=100`, { paginate: true, runner });
+    if (!given.some((reaction) => reaction.user?.login === login)) return true;
+  }
+  return false;
 }
 
 /** Every issue comment, review and review comment on a pull request. */
@@ -272,7 +403,7 @@ export function answeredSince(comments: Comment[], login: string, closedAt: stri
   const closed = Date.parse(closedAt);
   return comments.some((c) => {
     if (!isPersonOtherThan(c, login)) return false;
-    const at = Date.parse(c.submitted_at ?? c.created_at ?? "");
+    const at = writtenAt(c);
     return Number.isNaN(at) || at >= closed;
   });
 }
@@ -308,7 +439,8 @@ async function mentionKeeps(
   switch (origin) {
     case "renovate": return true;
     case "release":
-    case "clear-all": return false;
+    case "clear-all":
+    case "contribution": return false;
     case "release-pr":
     case "prune":
     case "own-closed": {
@@ -329,17 +461,19 @@ export function notificationStatePath(): string {
 }
 
 /**
- * Threads in a newly listed repository were decided under the old rules, so a repository added to
- * `clearAll` forgets everything but the mentions and the poll deadline, and the next poll decides
- * every thread again. Removing a repository needs nothing: what was cleared stays cleared, and new
- * threads there are decided under the shorter list.
+ * Threads already decided were decided under the old rules, so a repository added to `clearAll`, or
+ * turning `contributions` on, forgets everything but the mentions and the poll deadline, and the
+ * next poll decides every thread again. Removing a repository or turning it off needs nothing: what
+ * was cleared stays cleared, and new threads are decided under the current settings.
  */
-export function forNewRepos(state: SweepState, clearAll: string[]): SweepState {
+export function forNewRules(state: SweepState, clearAll: string[], contributions = false): SweepState {
   const repos = clearAll.map((repo) => repo.toLowerCase());
   const known = new Set(state.clearAllRepos ?? []);
-  if (repos.every((repo) => known.has(repo))) return { ...state, clearAllRepos: repos };
+  const rules = { clearAllRepos: repos, ...(contributions && { contributions }) };
+  const { contributions: before, ...rest } = state;
+  if (repos.every((repo) => known.has(repo)) && (before || !contributions)) return { ...rest, ...rules };
   const { mentioned, nextPollAt } = state;
-  return { ...(mentioned && { mentioned }), ...(nextPollAt !== undefined && { nextPollAt }), clearAllRepos: repos };
+  return { ...(mentioned && { mentioned }), ...(nextPollAt !== undefined && { nextPollAt }), ...rules };
 }
 
 /** An unreadable state file costs one full listing, so it resets rather than failing. */
@@ -385,6 +519,7 @@ export async function sweep({
   dryRun = false,
   owners = [],
   clearAll = [],
+  contributions = false,
   fetch = defaultFetch,
   runner = defaultRunner,
   log = console.log,
@@ -394,11 +529,12 @@ export async function sweep({
   dryRun?: boolean;
   owners?: string[];
   clearAll?: string[];
+  contributions?: boolean;
   fetch?: Fetch;
   runner?: Runner;
   log?: (line: string) => void;
 }): Promise<SweepReport> {
-  const state = forNewRepos(saved, clearAll);
+  const state = forNewRules(saved, clearAll, contributions);
   if (state.nextPollAt !== undefined && now < state.nextPollAt) {
     return { polled: false, cleared: [], errors: [], state };
   }
@@ -409,11 +545,15 @@ export async function sweep({
   const etag = first.status === 304 ? state.etag : first.headers.get("etag");
   const { etag: _previous, ...rest } = state;
   const polled: SweepState = { ...rest, ...(etag === undefined ? {} : { etag }), nextPollAt: now + interval * 1000 };
-  const due = state.listedAt === undefined || now - state.listedAt >= FULL_LISTING_MS;
+  const overdue = (at: number | undefined): boolean => at !== undefined && now - at >= FULL_LISTING_MS;
+  const due = state.listedAt === undefined || overdue(state.listedAt)
+    || (contributions && Object.values(state.waiting ?? {}).some(overdue));
   if (first.status === 304 && !due) return { polled: true, cleared: [], errors: [], state: polled };
   if (first.status !== 200 && first.status !== 304) throw new Error(`GitHub answered ${first.status} for notifications`);
 
-  const threads = await gh<Thread[]>("notifications?all=true&per_page=50", { paginate: true, runner });
+  const pages = await gh<Thread[]>("notifications?all=true&per_page=50", { paginate: true, runner });
+  // A thread that moves while the pages are read can be on two of them.
+  const threads = [...new Map(pages.map((thread) => [thread.id, thread])).values()];
 
   // A thread GitHub no longer lists cannot come back unchanged, so its entry goes.
   const listed = new Set(threads.map((thread) => thread.id));
@@ -422,30 +562,42 @@ export async function sweep({
     .filter(([, at]) => now - at < MENTION_KEEP_MS));
   const done: Thread[] = [];
   const errors: string[] = [];
-  const me = reader(owners, runner, clearAll);
+  const waiting = Object.fromEntries(Object.entries(state.waiting ?? {}).filter(([id]) => listed.has(id)));
+  const me = reader(owners, runner, clearAll, contributions);
   let undecidedListed = false;
-  for (const thread of threads) {
+  for (const thread of pages) {
     if (KEEP_REASONS.has(thread.reason)) mentioned[thread.id] = Math.max(mentioned[thread.id] ?? 0, Date.parse(thread.updated_at));
-    if (decided[thread.id] === thread.updated_at) continue;
-    let classified: Classified | null;
-    let keep: boolean;
-    try {
-      classified = await classify(thread, me, runner);
-      keep = classified !== null && await mentionKeeps(thread, classified, mentioned[thread.id], me, runner);
-    } catch (error) {
-      errors.push(`${thread.repository.full_name} ${thread.subject.title}: ${(error as Error).message}`);
+  }
+  const undecided = threads.filter(({ id, updated_at }) =>
+    decided[id] !== updated_at || (contributions && overdue(waiting[id])));
+  const decide = async (thread: Thread) => {
+    const classified = await classify(thread, me, runner);
+    const keep = classified === null || (classified.waiting ?? false)
+      || await mentionKeeps(thread, classified, mentioned[thread.id], me, runner);
+    return { classified, keep };
+  };
+  // Each batch is cleared before the next is looked up, so a new comment rarely slips in between.
+  let batch: PromiseSettledResult<Awaited<ReturnType<typeof decide>>>[] = [];
+  for (const [index, thread] of undecided.entries()) {
+    const position = index % LOOKUPS_AT_ONCE;
+    if (position === 0) batch = await Promise.allSettled(undecided.slice(index, index + LOOKUPS_AT_ONCE).map(decide));
+    const decision = batch[position]!;
+    if (decision.status === "rejected") {
+      errors.push(`${thread.repository.full_name} ${thread.subject.title}: ${(decision.reason as Error).message}`);
       undecidedListed ||= me.clearsAll(thread.repository.full_name);
       continue;
     }
     decided[thread.id] = thread.updated_at;
-    if (classified === null || keep) continue;
+    if (decision.value.classified?.waiting) waiting[thread.id] = now;
+    else delete waiting[thread.id];
+    if (decision.value.keep) continue;
     if (!dryRun) await markDone(thread.id, runner);
     done.push(thread);
     // A CheckSuite thread has no subject URL and so no number.
     const number = thread.subject.url?.split("/").pop() ?? "-";
     log(`${dryRun ? "would clear" : "cleared"} ${thread.repository.full_name} ${thread.subject.type} ${number} (${thread.reason}) ${thread.subject.title}`);
   }
-  const next: SweepState = { ...polled, listedAt: now, decided, mentioned };
+  const next: SweepState = { ...polled, listedAt: now, decided, mentioned, waiting };
   if (undecidedListed) {
     // The next poll lists again instead of waiting for the inbox to change.
     const { etag: _, ...unconditional } = next;
@@ -466,8 +618,8 @@ export async function markDone(id: string, runner: Runner = defaultRunner): Prom
  */
 export async function runSweep(argv = process.argv): Promise<void> {
   const dryRun = argv.includes("--dry-run");
-  const { owners, notificationClearAllRepos: clearAll } = loadSettings();
-  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll });
+  const { owners, notificationClearAllRepos: clearAll, notificationClearContributions: contributions } = loadSettings();
+  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll, contributions });
   if (!dryRun) saveSweepState(report.state);
   if (report.errors.length > 0) throw new Error(`${report.errors.length} lookups failed:\n${report.errors.join("\n")}`);
 }
