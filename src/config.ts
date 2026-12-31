@@ -96,6 +96,11 @@ export const DEFAULTS: Settings = {
    */
   notificationClearAllRepos: [],
   /**
+   * Whether the notification sweep clears activity from contributors in the owners' public
+   * repositories. Only for owners whose own automation answers claims and reviews pull requests.
+   */
+  notificationClearContributions: false,
+  /**
    * Which checks to run.
    *
    * Disabled checks appear explicitly in the diagnostic report.
@@ -157,6 +162,9 @@ export function loadSettings(): Settings {
   }
   for (const key of ["exclude", "notificationClearAllRepos"] as const) {
     if (!isRepoList(settings[key])) throw new Error(`${file}: "${key}" must list repositories as "owner/name"`);
+  }
+  if (typeof settings.notificationClearContributions !== "boolean") {
+    throw new Error(`${file}: "notificationClearContributions" must be true or false`);
   }
   if (typeof settings.recovery.enabled !== "boolean" || typeof settings.recovery.allowWatchdogMerge !== "boolean") {
     throw new Error("Recovery enabled and allowWatchdogMerge must be booleans");
