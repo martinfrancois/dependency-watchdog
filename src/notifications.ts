@@ -330,7 +330,7 @@ async function classifyContributorPr(repo: string, url: string, pr: Pull, me: Re
   const open = unanswered([description, ...await pullComments(repo, url, runner)], login)
     .filter((c) => pr.state === "closed" && pr.closed_at
       ? answeredSince([c], login, pr.closed_at)
-      : personMentions([c], login));
+      : personMentions([c], login, repo));
   return { origin: "contribution", waiting: await anyWaiting(open, login, runner) };
 }
 
@@ -358,7 +358,7 @@ async function classifyElsewhere(thread: Thread, url: string, me: Reader, runner
     if (pr.state !== "closed" && changesRequested(comments, pr.head?.sha, login)) return { origin: "elsewhere", waiting: true };
     const open = unanswered(comments, login, true).filter((c) => !(c.state === "APPROVED" && !c.body?.includes("?"))
       && !(pr.merged_at && writtenAt(c) < Date.parse(pr.merged_at))
-      && (c.user?.type !== "Bot" || mentions(c, login)));
+      && (c.user?.type !== "Bot" || mentions(c, login, repo)));
     return { origin: "elsewhere", waiting: await anyWaiting(open, login, runner) };
   } catch (error) {
     if (isGone(error)) return null;
@@ -474,20 +474,20 @@ export function answeredSince(comments: Comment[], login: string, closedAt: stri
 /**
  * Whether another person, not a bot or the reader, mentions the reader or a team. Bots write the
  * reader's handle into changelogs and reviews, and GitHub gives such a thread the reason "mention"
- * too, so the reason alone cannot tell a bot's mention from a person's. A team mention is matched
- * as any @owner/name, which also matches scoped package names and so errs towards keeping.
+ * too, so the reason alone cannot tell a bot's mention from a person's.
  */
-export function personMentions(comments: Comment[], login: string): boolean {
-  return comments.some((c) => isPersonOtherThan(c, login) && mentions(c, login));
+export function personMentions(comments: Comment[], login: string, repo: string): boolean {
+  return comments.some((c) => isPersonOtherThan(c, login) && mentions(c, login, repo));
 }
 
 /**
  * The lookarounds keep e-mail addresses, URL paths and @reader-bot from counting as @reader, while
- * Markdown emphasis such as _@reader_ still does.
+ * Markdown emphasis such as _@reader_ still does. A team can only be mentioned in repositories of its
+ * own organization, so any other @scope/name is a package such as @types/node.
  */
-function mentions({ body }: Comment, login: string): boolean {
-  const handle = login.replace(/[^A-Za-z0-9-]/g, "");
-  return new RegExp(`(?<![A-Za-z0-9./-]|[A-Za-z0-9]_)@(${handle}(?![A-Za-z0-9-])|[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)`, "i").test(body ?? "");
+function mentions({ body }: Comment, login: string, repo: string): boolean {
+  const [handle, owner] = [login, repo.split("/")[0]!].map((name) => name.replace(/[^A-Za-z0-9-]/g, ""));
+  return new RegExp(`(?<![A-Za-z0-9./-]|[A-Za-z0-9]_)@(${handle}(?![A-Za-z0-9-])|${owner}/[A-Za-z0-9_.-]+)`, "i").test(body ?? "");
 }
 
 /**
@@ -521,7 +521,7 @@ async function mentionKeeps(
         if (isGone(error)) return false;
         throw error;
       }
-      return personMentions(list, await me.login());
+      return personMentions(list, await me.login(), thread.repository.full_name);
     }
   }
 }
