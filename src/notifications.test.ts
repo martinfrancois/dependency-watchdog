@@ -354,12 +354,13 @@ describe("personMentions", () => {
   const by = (type: string, body: string) => ({ user: { login: "someone", type }, body });
 
   test("another person's comment or review that mentions the reader", () => {
-    assert.equal(personMentions([by("User", "@me look")], "me"), true);
-    assert.equal(personMentions([by("User", "cc @ME")], "me"), true);
+    assert.equal(personMentions([by("User", "@me look")], "me", "o/r"), true);
+    assert.equal(personMentions([by("User", "cc @ME")], "me", "o/r"), true);
   });
 
-  test("a team mention counts", () => {
-    assert.equal(personMentions([by("User", "@org/maintainers")], "me"), true);
+  test("a mention of a team counts in its organization's repositories, a package's scope does not", () => {
+    assert.equal(personMentions([by("User", "@org/maintainers")], "me", "Org/r"), true);
+    assert.equal(personMentions([by("User", "from the installed @playwright/test version")], "me", "org/r"), false);
   });
 
   test("a bot's mention, the reader's own, another login that starts like the reader's, or no mention, does not", () => {
@@ -367,7 +368,7 @@ describe("personMentions", () => {
       by("Bot", "thanks @me"), by("User", "ask @me-bot"), by("User", "write to x@me.com"),
       by("User", "see https://x.test/@me"), by("User", "looks fine"), { user: null, body: null },
       { user: { login: "me", type: "User" }, body: "agent note for @me" },
-    ], "me"), false);
+    ], "me", "o/r"), false);
   });
 });
 
