@@ -55,6 +55,19 @@ describe("parseUvExclusions", () => {
     assert.deepEqual(parseUvExclusions('[tool.uv]\nexclude-newer = "7 days"\n'), []);
   });
 
+  test("reads a commented header and stops at the next table", () => {
+    const text = "[tool.uv.exclude-newer-package] # temporary\nruff = false\n[tool.ruff]\nline-length = 100\n";
+    assert.deepEqual(parseUvExclusions(text), [{ name: "ruff", value: "false" }]);
+  });
+
+  test("accepts literal keys and timestamps but rejects mismatched quotes", () => {
+    const header = "[tool.uv.exclude-newer-package]\n";
+    assert.deepEqual(parseUvExclusions(header + "'zope.interface' = '2026-10-09T19:47:30Z' # fix\n"), [
+      { name: "zope-interface", value: "2026-10-09T19:47:30Z" },
+    ]);
+    assert.throws(() => parseUvExclusions(header + `ruff = '7 days"`), /cannot read/);
+  });
+
   test("normalises names and keeps non-timestamp values as written", () => {
     const text = '[tool.uv.exclude-newer-package]\n"Typing_Extensions" = "2026-01-01T00:00:00Z"\nfoo = false # off\n';
     assert.deepEqual(parseUvExclusions(text), [
@@ -76,6 +89,9 @@ describe("parseUvExclusions", () => {
 describe("uvCooldownMs and parseSpan", () => {
   test("reads the relative exclude-newer from [tool.uv]", () => {
     assert.equal(uvCooldownMs(pyproject), 7 * DAY);
+    assert.equal(uvCooldownMs("[tool.uv]\nexclude-newer = '7 days' # cooldown\n"), 7 * DAY);
+    assert.equal(uvCooldownMs("[tool.uv]\n'exclude-newer' = 'P1W'\n"), 7 * DAY);
+    assert.equal(uvCooldownMs(`[tool.uv]\nexclude-newer = '7 days"`), null);
   });
 
   test("is null for an absolute date or a missing setting", () => {
@@ -112,6 +128,15 @@ describe("maturedUvEntries", () => {
 });
 
 describe("removeUvEntries", () => {
+  test("prunes a literal key under a commented header and preserves unrelated entries", () => {
+    const header = "[tool.uv.exclude-newer-package] # temporary\n";
+    const keep = "ruff = '2026-10-09T19:47:30Z'\n[tool.other]\n'zope.interface' = false\n";
+    const text = header + "'zope.interface' = '2026-10-06T22:48:39Z'\n" + keep;
+    const edited = removeUvEntries(text, ["zope-interface"]);
+    assert.equal(edited, header + keep);
+    assertUvOutcome(parseUvExclusions(text), ["zope-interface"], edited, "pyproject.toml");
+  });
+
   test("removes an entry with its comment paragraph and nothing else", () => {
     const out = removeUvEntries(pyproject, ["iniconfig"]);
     assert.equal(out, pyproject.replace(

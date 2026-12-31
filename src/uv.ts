@@ -34,12 +34,22 @@ export function isUvSettingsFile(file: string): boolean {
 const HEADER = /^\s*\[\[?([^\]]+)\]\]?\s*(#.*)?$/;
 // uv 0.13 accepts a string or `false` here and fails to parse `true`, numbers and bare dates, so
 // anything else in the table is damage.
-const ENTRY = /^\s*(?:"([^"]+)"|([A-Za-z0-9_-]+))\s*=\s*(?:"([^"]*)"|(false))\s*(#.*)?$/;
+const ENTRY = /^\s*("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)\s*=\s*("[^"]*"|'[^']*'|false)\s*(#.*)?$/;
 const OTHER_FORM = /^\s*(?:tool\s*\.\s*uv\s*\.\s*)?exclude-newer-package\s*[.=]/;
+
+/** ENTRY has already checked that each quoted key or value has matching delimiters. */
+function unquote(token: string): string {
+  return token.startsWith('"') || token.startsWith("'") ? token.slice(1, -1) : token;
+}
+
+function readEntry(line: string): UvEntry | null {
+  const m = ENTRY.exec(line);
+  return m ? { name: unquote(m[1]!), value: unquote(m[2]!) } : null;
+}
 
 /** Index of the table header and of the first line after the table, or null when absent. */
 function tableBounds(lines: string[]): { start: number; end: number } | null {
-  const start = lines.findIndex((l) => l.trim() === UV_TABLE);
+  const start = lines.findIndex((l) => l.split("#", 1)[0]?.trim() === UV_TABLE);
   if (start === -1) return null;
   let end = start + 1;
   while (end < lines.length && !HEADER.test(lines[end] ?? "")) end++;
@@ -66,9 +76,9 @@ export function parseUvExclusions(text: string): UvEntry[] {
   const out: UvEntry[] = [];
   for (const line of lines.slice(bounds.start + 1, bounds.end)) {
     if (/^\s*(#.*)?$/.test(line)) continue;
-    const m = ENTRY.exec(line);
-    if (!m) throw new Error(`cannot read this line of ${UV_TABLE}: ${line.trim()}`);
-    out.push({ name: normalizeName(m[1] ?? m[2] ?? ""), value: m[3] ?? m[4] ?? "" });
+    const entry = readEntry(line);
+    if (!entry) throw new Error(`cannot read this line of ${UV_TABLE}: ${line.trim()}`);
+    out.push({ name: normalizeName(entry.name), value: entry.value });
   }
   return out;
 }
@@ -80,8 +90,8 @@ export function uvCooldownMs(text: string): number | null {
   if (start === -1) return null;
   for (const line of lines.slice(start + 1)) {
     if (HEADER.test(line)) break;
-    const m = /^\s*exclude-newer\s*=\s*"([^"]*)"/.exec(line);
-    if (m) return parseSpan(m[1] ?? "");
+    const entry = readEntry(line);
+    if (entry?.name === "exclude-newer") return parseSpan(entry.value);
   }
   return null;
 }
@@ -140,8 +150,8 @@ export function removeUvEntries(text: string, names: string[]): string {
   const doomed = new Set(names.map(normalizeName));
   const drop = new Set<number>();
   for (let i = bounds.start + 1; i < bounds.end; i++) {
-    const m = ENTRY.exec(lines[i] ?? "");
-    const name = m ? normalizeName(m[1] ?? m[2] ?? "") : null;
+    const entry = readEntry(lines[i] ?? "");
+    const name = entry ? normalizeName(entry.name) : null;
     if (!name || !doomed.has(name)) continue;
     drop.add(i);
     let top = i;
@@ -249,9 +259,9 @@ export function expectedLockAfterPrune(lockText: string, names: string[]): strin
   const drop = new Set<number>();
   let kept = 0;
   for (let i = start + 1; i < end; i++) {
-    const m = ENTRY.exec(lines[i] ?? "");
-    if (!m) continue;
-    if (doomed.has(normalizeName(m[1] ?? m[2] ?? ""))) drop.add(i);
+    const entry = readEntry(lines[i] ?? "");
+    if (!entry) continue;
+    if (doomed.has(normalizeName(entry.name))) drop.add(i);
     else kept++;
   }
   if (!kept) for (let i = start; i < end; i++) drop.add(i);
