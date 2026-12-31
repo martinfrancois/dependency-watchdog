@@ -413,8 +413,8 @@ without also muting pull requests from people.
 
 The sweep runs every minute. It only touches repositories owned by the accounts in
 `owners` in `config.json`, or by the account `gh` is logged in as when that list is
-empty. Every thread in any other repository stays, Renovate's included. In the owners' repositories
-it marks these threads done:
+empty. Every thread in any other repository stays, Renovate's included, unless you turn on
+`notificationClearElsewhere` below. In the owners' repositories it marks these threads done:
 
 - pull requests opened by `renovate[bot]`
 - release-please pull requests, which every merge updates
@@ -441,10 +441,49 @@ GitHub reports a renamed repository's threads under its new name, so the list ne
 name. To stop clearing a repository, remove it from the list; the threads already cleared stay
 done and new ones arrive as usual.
 
+If your own automation answers claims on issues and reviews contributors' pull requests, set
+`notificationClearContributions` to `true` in `config.json`. It is off by default, because without
+such automation it hides pull requests nobody looks at. In the owners' public repositories the sweep
+then also clears the following, and keeps only threads where a person waits for your answer:
+
+| Thread | Stays while |
+| --- | --- |
+| An issue you opened, or a closed issue anybody opened | another person's comment has no answer |
+| An open pull request from a contributor | its description, a comment or a review mentions you and has no answer |
+| A closed pull request from a contributor | a comment or review written after the close has no answer |
+| A bot's release of a contributor's pull request | never |
+
+A comment has an answer once you comment on the thread after it, or give it a thumbs up. `/take` and
+`/untake` count as answered once the
+[claim workflow](https://github.com/martinfrancois/.github/blob/main/.github/workflows/claim-issue.yml)
+replies, and so does a request in plain words that it replies to. A claim stays if the workflow's
+reply names you, which it does when you have to decide, or if the comment also asks something else.
+Open issues other people report always stay, as does everything in private repositories.
+
+The sweep cannot tell whether your automation still runs. If it stops, new pull requests from
+contributors no longer show up in your inbox, so monitor it separately.
+
+For pull requests you opened in other people's public repositories, set `notificationClearElsewhere`
+to `true`. It is off by default. The sweep then clears them, except while one of these is true:
+
+- A person's comment, or a bot's comment that mentions you, has no answer.
+- The latest verdict of a reviewer, a review bot included, requests changes to the latest commit and
+  you haven't commented since.
+- Someone else closed it without merging.
+
+An approval stays only if it contains a question mark. A merge settles the comments written before
+it, and coverage reports count as a bot's. Being assigned to your own pull request changes nothing,
+because many projects assign every author. Everything else in those repositories stays, so you still
+see when somebody credits your work in their own pull request or in a release.
+
+With either setting on, the sweep looks at a waiting thread again every 15 minutes, because your
+answer often leaves the thread's timestamp as it was. Turning one on decides every thread in the
+inbox again.
+
 The sweep looks at read threads too, because opening a pull request or its email marks the thread
-read but leaves it in the inbox. Outside `notificationClearAllRepos`, a thread where someone
-mentions you stays, and keeps staying for 90 days even after a later rebase changes the reason
-GitHub reports for it. Bots write your handle into
+read but leaves it in the inbox. Outside `notificationClearAllRepos`, and apart from
+the threads the two settings above clear, a thread where someone mentions you stays, and keeps
+staying for 90 days even after a later rebase changes the reason GitHub reports for it. Bots write your handle into
 changelogs and release notes, which GitHub also reports as a mention, and review bots do the same on
 your pull requests, so on a release-please pull request, a prune pull request or one of your closed
 pull requests only another person's mention in a comment or review counts, and on a bot's release
@@ -456,7 +495,8 @@ response's `ETag`. GitHub answers `304 Not Modified` when it did not, and a 304 
 against the API rate limit. `If-Modified-Since` stopped working for this in December 2026: GitHub
 answered it with a `200` every time, so every poll listed the inbox. A changed inbox costs a listing
 of every thread in it, one request per 50 threads, plus a few lookups for each thread not decided
-before. The sweep also honours `X-Poll-Interval`, which was 60 seconds when this was written.
+before, for up to five threads at a time. The sweep also honours `X-Poll-Interval`, which was 60
+seconds when this was written.
 
 Your own actions do not change the ETag when the thread is not on the first page: GitHub orders the
 listing by when it last sent you a notification on a thread, and your own actions send you nothing.
@@ -482,11 +522,12 @@ journalctl --user -u dep-notifications.service -n 50 -o cat
 ```
 
 `~/.local/state/dep-watchdog/notifications.json` keeps the last `ETag`, when the inbox was last
-listed, the next allowed poll time, the threads already looked up and the threads that carried a mention. Deleting it makes
+listed, the next allowed poll time, the threads already looked up, those waiting for your answer and
+those that carried a mention. Deleting it makes
 the next run decide every thread again, and forgets which threads were protected by a mention.
 
-A run never looks again at a thread it already decided on until something new happens there. A
-new rule therefore leaves the threads already in the inbox alone. To apply it to them, remove
+Apart from waiting threads, a run never looks again at a thread it already decided on until something
+new happens there. A new rule in the code therefore leaves the threads already in the inbox alone. To apply it to them, remove
 `etag`, `nextPollAt` and `decided` from that file and keep `mentioned`; the next run then
 decides every thread again. Adding a repository to `notificationClearAllRepos` does this by
 itself: the file remembers the list, and the first poll after the list gains a repository decides

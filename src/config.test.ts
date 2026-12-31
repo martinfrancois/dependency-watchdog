@@ -130,6 +130,15 @@ describe("loadSettings", () => {
     }
   });
 
+  test("the optional notification rules are off unless set to true, and reject anything but a boolean", () => {
+    for (const key of ["notificationClearContributions", "notificationClearElsewhere"] as const) {
+      const withValue = (value: unknown) => loadWith({ "config.json": JSON.stringify({ [key]: value }) }).loadSettings();
+      assert.equal(loadWith({ "config.json": "{}" }).loadSettings()[key], false);
+      assert.equal(withValue(true)[key], true);
+      assert.throws(() => withValue("false"), new RegExp(key));
+    }
+  });
+
   test("reports the position of malformed JSON", () => {
     const m = loadWith({ "config.json": '{"owners":[' });
     assert.throws(() => m.loadSettings(), /is not valid JSON/);

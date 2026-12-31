@@ -47,6 +47,16 @@
     "included. It ignores one outside the owners. Use the current name after a rename."
   ],
   "notificationClearAllRepos": [],
+  "$comment_notification_clear_contributions": [
+    "Set to true only if your own automation answers claims on issues and reviews contributors'",
+    "pull requests. The sweep then clears both in the owners' public repositories."
+  ],
+  "notificationClearContributions": false,
+  "$comment_notification_clear_elsewhere": [
+    "Set to true to clear pull requests you opened in other people's public repositories, while nobody",
+    "there needs anything from you."
+  ],
+  "notificationClearElsewhere": false,
   "$comment_checks": [
     "Every check is on by default. A missing lockfile skips the maintenance check.",
     "Strict merge rules do not skip default-branch inspection."
