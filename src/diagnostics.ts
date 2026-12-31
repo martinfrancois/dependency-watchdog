@@ -80,6 +80,11 @@ async function inspectRepo(repo: string, settings: Settings, deps: Deps, cache: 
   return { checks, findings };
 }
 
+/** Whether a finding ID belongs to a repository, matching on the colon before its name. */
+function findingBelongsToRepo(id: string, repo: string): boolean {
+  return id.includes(`:${repo}#`) || id.endsWith(`:${repo}`) || id.includes(`:${repo}:`);
+}
+
 /** Inspect every discovered repository. A failed observation is never a resolution. */
 export async function inspect(settings: Settings, discovery: Discovery, original: State, deps: Deps = defaultDeps): Promise<Report> {
   const now = Date.now();
@@ -101,7 +106,7 @@ export async function inspect(settings: Settings, discovery: Discovery, original
   const before = structuredClone(state);
   const notifications = decideNotifications(findings, state, now, settings.thresholds.escalateAfterDays, settings.thresholds.exclusionGraceDays);
   for (const [id, prior] of Object.entries(before.seen)) {
-    if (!findings.some((f) => f.id === id) && [...failedRepos].some((repo) => id.includes(`${repo}#`) || id.endsWith(`:${repo}`) || id.includes(`${repo}:`))) {
+    if (!findings.some((f) => f.id === id) && [...failedRepos].some((repo) => findingBelongsToRepo(id, repo))) {
       // A confirmed incident survives an outage. An unconfirmed sighting needs two fresh runs.
       if (prior.notified !== null) state.seen[id] = prior;
     }
@@ -118,7 +123,7 @@ export async function inspect(settings: Settings, discovery: Discovery, original
   return {
     schemaVersion: 1, sourceDigest: sourceDigest(), runId: randomUUID(), startedAt: new Date(now).toISOString(), finishedAt: new Date().toISOString(),
     complete: failedRepos.size === 0, settings, discovery, checks, findings, decisions, notifications,
-    resolved: Object.keys(before.seen).filter((id) => !state.seen[id] && ![...failedRepos].some((repo) => id.includes(`${repo}#`) || id.endsWith(`:${repo}`) || id.includes(`${repo}:`))), nextState: state, delivery: {},
+    resolved: Object.keys(before.seen).filter((id) => !state.seen[id] && ![...failedRepos].some((repo) => findingBelongsToRepo(id, repo))), nextState: state, delivery: {},
   };
 }
 
