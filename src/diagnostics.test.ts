@@ -60,6 +60,20 @@ test("records disabled checks, cached API evidence, and suppresses duplicate sec
   assert.ok(report.checks[0]!.evidence.length);
 });
 
+test("a failed repository does not keep a resolved finding from a repository it suffixes", async () => {
+  const state: State = { seen: { "security-pr:my-org/app#1": { first: 1, notified: 2 } } };
+  const report = await inspect(onlyPrs, { ...discovery, repos: ["org/app", "my-org/app"] }, state, {
+    ...defaultDeps,
+    openPullRequests: async (repo) => {
+      if (repo === "org/app") throw new Error("HTTP 503");
+      return [];
+    },
+    checkStatus: async () => [],
+  });
+  assert.equal(report.nextState.seen["security-pr:my-org/app#1"], undefined);
+  assert.deepEqual(report.resolved, ["security-pr:my-org/app#1"]);
+});
+
 test("a failed lookup preserves notified incidents and invalidates unconfirmed sightings", async () => {
   const state: State = { seen: {
     [finding.id]: { first: 1, notified: 2 },
