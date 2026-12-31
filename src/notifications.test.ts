@@ -19,6 +19,7 @@ import {
   type Fetch,
   type Reader,
   type Response,
+  type Rule,
   type SweepState,
   type Thread,
 } from "./notifications.ts";
@@ -119,7 +120,7 @@ const stableInbox: Fetch = async (_e, headers) =>
   headers["If-None-Match"] === etag
     ? response(304, { ETag: etag, "X-Poll-Interval": "60" })
     : response(200, { ETag: etag, "Last-Modified": lastModified, "X-Poll-Interval": "60" });
-const me = (owns = true, clearsAll = false, clearsContributions = false): Reader => ({ login: async () => "me", owns: async () => owns, clearsAll: () => clearsAll, clearsContributions });
+const me = (owns = true, clearsAll = false, rules: Rule[] = []): Reader => ({ login: async () => "me", owns: async () => owns, clearsAll: () => clearsAll, follows: (rule) => rules.includes(rule) });
 const originOf = async (t: Thread, r: Reader, runner: Runner) => (await classify(t, r, runner))?.origin ?? null;
 
 describe("parseResponse", () => {
@@ -211,7 +212,7 @@ describe("originOf", () => {
 
   test("the reader's login is only looked up when no bot's pull request decides it", async () => {
     const gh = fakeGitHub([], releaseRoutes("1", actions, [pr("renovate[bot]")]));
-    const noLogin: Reader = { login: async () => assert.fail("login looked up"), owns: async () => true, clearsAll: () => false, clearsContributions: false };
+    const noLogin: Reader = { login: async () => assert.fail("login looked up"), owns: async () => true, clearsAll: () => false, follows: () => false };
     await originOf(release("1"), noLogin, gh.runner);
   });
 
@@ -748,7 +749,7 @@ describe("contributions", () => {
   const bot = (body: string, at = LATER) => comment("github-actions[bot]", at, body);
   /** What becomes of a thread: null when it is not a handled contribution, else whether a person waits. */
   const waits = async (t: Thread, routes: Record<string, unknown>, on = true) => {
-    const classified = await classify(t, me(true, false, on), fakeGitHub([], routes).runner);
+    const classified = await classify(t, me(true, false, on ? ["contributions"] : []), fakeGitHub([], routes).runner);
     return classified && (classified.origin === "contribution" ? classified.waiting : classified.origin);
   };
   const onIssue = (comments: unknown[], opened: unknown = issue("me"), rest: Record<string, unknown> = {}) =>
@@ -866,7 +867,7 @@ describe("contributions", () => {
     const routes = (comments: unknown[]) => ({ "repos/o/r/issues/5": issue("me"), "repos/o/r/issues/5/comments": comments });
     const run = async (state: SweepState, now: number, comments: unknown[]) => {
       const gh = fakeGitHub([issueThread()], routes(comments));
-      const report = await sweep({ owners: ["o"], contributions: true, state, now, fetch: changed, runner: gh.runner, log: quiet });
+      const report = await sweep({ owners: ["o"], rules: ["contributions"], state, now, fetch: changed, runner: gh.runner, log: quiet });
       return { ...gh, state: report.state };
     };
     const first = await run({}, 0, [question]);
@@ -880,20 +881,20 @@ describe("contributions", () => {
 
   test("a waiting thread is due on its own time, even when the inbox did not change", async () => {
     const gh = fakeGitHub([issueThread()], { "repos/o/r/issues/5": issue("me"), "repos/o/r/issues/5/comments": [] });
-    const state = { etag, listedAt: 14 * 60_000, decided: { "5": UPDATED }, waiting: { "5": 0 }, clearAllRepos: [], contributions: true };
-    await sweep({ owners: ["o"], contributions: true, state, now: 15 * 60_000, fetch: stableInbox, runner: gh.runner, log: quiet });
+    const state = { etag, listedAt: 14 * 60_000, decided: { "5": UPDATED }, waiting: { "5": 0 }, clearAllRepos: [], rules: ["contributions"] satisfies Rule[] };
+    await sweep({ owners: ["o"], rules: ["contributions"], state, now: 15 * 60_000, fetch: stableInbox, runner: gh.runner, log: quiet });
     assert.deepEqual(gh.deleted, ["5"]);
   });
 
   test("turning the setting on decides old threads again, once", async () => {
     const gh = fakeGitHub([issueThread()], { "repos/o/r/issues/5": issue("me"), "repos/o/r/issues/5/comments": [] });
-    const options = { owners: ["o"], contributions: true, fetch: changed, runner: gh.runner, log: quiet };
+    const options = { owners: ["o"], rules: ["contributions"] satisfies Rule[], fetch: changed, runner: gh.runner, log: quiet };
     const first = await sweep({ ...options, state: { etag, decided: { "5": UPDATED }, clearAllRepos: [] }, now: 0 });
     assert.deepEqual(gh.deleted, ["5"]);
     const second = await sweep({ ...options, state: first.state, now: 60_000 });
     assert.deepEqual(gh.deleted, ["5"]);
-    const off = await sweep({ ...options, contributions: false, state: second.state, now: 120_000 });
-    assert.equal(off.state.contributions, undefined, "turning it on again later starts over");
+    const off = await sweep({ ...options, rules: [], state: second.state, now: 120_000 });
+    assert.equal(off.state.rules, undefined, "turning it on again later starts over");
   });
 
   test("looks up at most five threads at a time and clears them before the next five", async () => {
@@ -911,6 +912,88 @@ describe("contributions", () => {
     assert.equal(most, 5);
     assert.equal(gh.deleted.length, 12);
     assert.ok(gh.calls.indexOf("DELETE notifications/threads/5") < gh.calls.findIndex((c) => c.endsWith("/pulls/6")));
+  });
+});
+
+describe("pull requests elsewhere", () => {
+  const EARLY = "2026-10-19T12:30:00Z";
+  const LATE = "2026-10-19T12:45:00Z";
+  const elsewhere = thread("5", { repository: { full_name: "o/r", private: false } });
+  const own = { ...pr("me"), head: { ref: "fix", sha: "new" }, state: "open", closed_at: null, body: "" };
+  const merged = { ...own, state: "closed", closed_at: EARLY, merged_at: EARLY };
+  const review = (login: string, state: string, commit_id: string, at: string, body = "") =>
+    ({ ...comment(login, at, body), state, commit_id });
+  /** What becomes of the thread: null when the rule leaves it alone, else whether it waits. */
+  const waits = async (pull: unknown, comments: unknown[] = [], reviews: unknown[] = [], rest: Record<string, unknown> = {},
+    t = elsewhere, r = me(false, false, ["elsewhere"])) => {
+    const gh = fakeGitHub([], { "repos/o/r/pulls/5": pull, ...commentRoutes(comments, reviews), ...rest });
+    const classified = await classify(t, r, gh.runner);
+    return classified && classified.waiting;
+  };
+
+  test("the reader's own waits for an answer to a person or to a bot that mentions them", async () => {
+    const answer = comment("me", LATE, "Done");
+    assert.equal(await waits(own), false);
+    for (const asked of [comment("someone", EARLY, "Please add a test"), comment("cla[bot]", EARLY, "@me please sign the agreement")]) {
+      assert.equal(await waits(own, [asked]), true, asked.body);
+      assert.equal(await waits(own, [asked, answer]), false, asked.body);
+      assert.equal(await waits(own, [comment("me", CLOSED, "Ready"), asked]), true, asked.body);
+    }
+    assert.equal(await waits(own, [comment("ci[bot]", EARLY, "Preview ready"), comment("codecov-commenter", EARLY, "Coverage 93%")]), false);
+  });
+
+  test("an approval waits only if it asks something, and a merge settles earlier comments", async () => {
+    assert.equal(await waits(own, [], [review("someone", "APPROVED", "new", EARLY, "I verified it")]), false);
+    assert.equal(await waits(own, [], [review("someone", "APPROVED", "new", EARLY, "Fine. Could you add a test?")]), true);
+    assert.equal(await waits(merged, [comment("someone", CLOSED, "Will merge soon")]), false);
+    assert.equal(await waits(merged, [comment("someone", LATE, "This broke the build")]), true);
+  });
+
+  test("the reader's own waits while a review of its latest commit requests changes", async () => {
+    const request = review("reviewer[bot]", "CHANGES_REQUESTED", "new", EARLY);
+    assert.equal(await waits(own, [], [request]), true);
+    assert.equal(await waits(own, [comment("me", LATE, "I'd leave this")], [request]), false);
+    assert.equal(await waits(own, [], [review("reviewer[bot]", "CHANGES_REQUESTED", "old", EARLY)]), false, "pushed since");
+    assert.equal(await waits(own, [], [review("reviewer[bot]", "APPROVED", "new", LATE), request]), false, "approved since");
+    assert.equal(await waits(own, [], [review("other", "APPROVED", "new", LATE), request]), true, "approved by someone else");
+    assert.equal(await waits(merged, [], [request]), false);
+  });
+
+  test("the reader's own that someone else closed without merging stays", async () => {
+    const closed = { ...own, state: "closed", closed_at: EARLY, merged_at: null };
+    const closedBy = (login: string) => ({ "repos/o/r/issues/5": { closed_by: { login } } });
+    assert.equal(await waits(closed, [], [], closedBy("someone")), null);
+    assert.equal(await waits(closed, [], [], closedBy("me")), false);
+  });
+
+  test("another person's stays, also when all it does is credit the reader", async () => {
+    const theirs = { ...own, user: { login: "someone", type: "User" }, body: "Thanks to @me for #4" };
+    const mention = { ...elsewhere, reason: "mention" };
+    assert.equal(await waits(theirs, [], [], {}, mention), null);
+    assert.equal(await waits({ ...theirs, state: "closed", closed_at: EARLY, merged_at: EARLY }, [], [], {}, mention), null);
+  });
+
+  test("nothing changes with the setting off, in private repositories, in the reader's own, or for issues", async () => {
+    assert.equal(await waits(own, [], [], {}, elsewhere, me(false, false, ["contributions"])), null);
+    assert.equal(await waits(own, [], [], {}, elsewhere, me(true, false, ["elsewhere"])), null, "an open one in their own repository");
+    assert.equal(await waits(own, [], [], {}, thread("5", { repository: { full_name: "o/r", private: true } })), null);
+    const issue = { subject: { type: "Issue", title: "t", url: `${API}repos/o/r/issues/5` } };
+    assert.equal(await waits(own, [], [], {}, { ...elsewhere, ...issue }), null);
+  });
+
+  test("a deleted pull request stays, another failure is an error", async () => {
+    assert.equal(await waits(new Error("gh: Not Found (HTTP 404)")), null);
+    await assert.rejects(waits(new Error("gh: Bad credentials (HTTP 401)")), /401/);
+  });
+
+  test("a kept mention from before the rule does not hold a thread that needs nothing", async () => {
+    const mention = { ...elsewhere, reason: "mention", repository: { full_name: "x/r", private: false } };
+    const routes = { "repos/o/r/pulls/5": own,
+      "repos/x/r/issues/5/comments": [], "repos/o/r/pulls/5/reviews": [], "repos/o/r/pulls/5/comments": [] };
+    const gh = fakeGitHub([mention], routes);
+    await sweep({ owners: ["o"], rules: ["elsewhere"], state: { decided: { "5": UPDATED }, rules: ["contributions"] },
+      now: Date.parse(UPDATED), fetch: changed, runner: gh.runner, log: quiet });
+    assert.deepEqual(gh.deleted, ["5"], "turning a second rule on decides old threads again");
   });
 });
 

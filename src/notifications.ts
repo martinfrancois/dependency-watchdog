@@ -71,7 +71,7 @@ export type Thread = {
  * `clearAllRepos` is the lowercased list of repositories cleared entirely, as of the last run. A
  * repository added to it makes the next poll start over; see forNewRules.
  *
- * `contributions` is whether the last run cleared handled contributions. Turning that on makes the
+ * `rules` lists the optional rules that were on in the last run. Turning one on makes the
  * next poll start over too.
  *
  * `waiting` maps a thread kept because a person waits for an answer to when it was last looked up.
@@ -81,6 +81,9 @@ export type Thread = {
  * `etag` is the first page's ETag from the last poll, and `listedAt` when the sweep last listed
  * the whole inbox.
  */
+/** An optional rule: `notificationClearContributions` and `notificationClearElsewhere` in the settings. */
+export type Rule = "contributions" | "elsewhere";
+
 export type SweepState = {
   etag?: string;
   listedAt?: number;
@@ -88,7 +91,7 @@ export type SweepState = {
   decided?: Record<string, string>;
   mentioned?: Record<string, number>;
   clearAllRepos?: string[];
-  contributions?: boolean;
+  rules?: Rule[];
   waiting?: Record<string, number>;
 };
 
@@ -148,17 +151,21 @@ const isGone = (error: unknown): boolean => /\(HTTP (404|410)\)/.test((error as 
 
 type Pull = {
   user?: { login?: string; type?: string };
-  head?: { ref?: string };
+  head?: { ref?: string; sha?: string };
+  merged_at?: string | null;
   state?: "open" | "closed";
   closed_at?: string | null;
   created_at?: string;
   body?: string | null;
 };
-type Issue = { user?: { login?: string; type?: string } | null; state?: "open" | "closed" };
+type Issue = { closed_by?: { login?: string } | null; user?: { login?: string; type?: string } | null; state?: "open" | "closed" };
 /** An issue comment, review or review comment. Reviews carry submitted_at instead of created_at. */
 type Comment = {
   url?: string;
   reactions?: { "+1"?: number };
+  /** Reviews only: the verdict and the commit it is about. */
+  state?: string;
+  commit_id?: string | null;
   user?: { login?: string; type?: string } | null;
   body?: string | null;
   created_at?: string;
@@ -197,10 +204,12 @@ const isPrunePr = (pr: Pull): boolean => pr.head?.ref?.startsWith(PRUNE_BRANCH_P
  *   entirely. Agents act as the reader there, so even a mention or review request is theirs.
  * - "contribution": with `notificationClearContributions` on, activity in a public repository that
  *   the reader's automation for contributors deals with. See classifyIssue and classifyContributorPr.
- * Other repositories are never classified, because there the same threads are someone else's work,
+ * - "elsewhere": with `notificationClearElsewhere` on, a pull request in someone else's public
+ *   repository that the reader opened. See classifyElsewhere.
+ * Other threads in other repositories are never classified, because there the same threads are someone else's work,
  * such as an upstream release that ships the reader's fix.
  */
-export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed" | "clear-all" | "contribution";
+export type Origin = "renovate" | "release-pr" | "prune" | "release" | "own-closed" | "clear-all" | "contribution" | "elsewhere";
 
 /**
  * A thread's origin, with the pull request's comments when deciding it already fetched them.
@@ -217,7 +226,7 @@ export type Reader = {
   login: () => Promise<string>;
   owns: (repo: string) => Promise<boolean>;
   clearsAll: (repo: string) => boolean;
-  clearsContributions: boolean;
+  follows: (rule: Rule) => boolean;
 };
 
 /**
@@ -230,7 +239,7 @@ export function reader(
   owners: string[] = [],
   runner: Runner = defaultRunner,
   clearAll: string[] = [],
-  clearsContributions = false,
+  rules: Rule[] = [],
 ): Reader {
   let value: Promise<string> | undefined;
   const login = () => (value ??= gh<{ login: string }>("user", { runner }).then((u) => u.login)
@@ -244,19 +253,24 @@ export function reader(
       return listed.size > 0 ? listed.has(owner) : owner === (await login()).toLowerCase();
     },
     clearsAll: (repo) => everything.has(repo.toLowerCase()),
-    clearsContributions,
+    follows: (rule) => rules.includes(rule),
   };
 }
 
 /**
  * Classify a thread, or null when it comes from a person, is in someone else's repository, or no
- * longer exists. See Origin. The repository is checked before anything is looked up.
+ * longer exists. See Origin. The repository is checked before anything is looked up. With
+ * `notificationClearElsewhere` on, pull requests in someone else's repository are looked up too.
  */
 export async function classify(thread: Thread, me: Reader, runner: Runner = defaultRunner): Promise<Classified | null> {
   const url = thread.subject.url;
   const repo = thread.repository.full_name;
   if (me.clearsAll(repo)) return await me.owns(repo) ? { origin: "clear-all" } : null;
-  const contributions = me.clearsContributions && thread.repository.private === false;
+  const isPublic = thread.repository.private === false;
+  if (url !== null && thread.subject.type === "PullRequest" && isPublic && me.follows("elsewhere") && !await me.owns(repo)) {
+    return await classifyElsewhere(thread, url, me, runner);
+  }
+  const contributions = isPublic && me.follows("contributions");
   const types = contributions ? ["PullRequest", "Release", "Issue"] : ["PullRequest", "Release"];
   if (url === null || !types.includes(thread.subject.type) || !await me.owns(repo)) return null;
   try {
@@ -320,18 +334,67 @@ async function classifyContributorPr(repo: string, url: string, pr: Pull, me: Re
   return { origin: "contribution", waiting: await anyWaiting(open, login, runner) };
 }
 
+/** Accounts GitHub lists as people that only post reports from CI. */
+const REPORTERS = new Set(["codecov-commenter", "coveralls"]);
+
+/**
+ * A pull request the reader opened in someone else's repository. It waits while a person's comment
+ * or a bot's mention of the reader has no answer, and while a review of its latest commit requests
+ * changes. An approval only waits if it asks something, and a merge settles what was written before
+ * it. One that someone else closed without merging stays. So does every pull request another person
+ * opened, because one that only names the reader may credit their work, which they want to know.
+ */
+async function classifyElsewhere(thread: Thread, url: string, me: Reader, runner: Runner): Promise<Classified | null> {
+  const repo = thread.repository.full_name;
+  try {
+    const pr = await gh<Pull>(url, { runner });
+    const login = await me.login();
+    if (pr.user?.login !== login) return null;
+    if (pr.state === "closed" && !pr.merged_at) {
+      const { closed_by } = await gh<Issue>(`repos/${repo}/issues/${url.split("/").pop()}`, { runner });
+      if (closed_by?.login !== login) return null;
+    }
+    const comments = (await pullComments(repo, url, runner)).filter((c) => !REPORTERS.has(c.user?.login ?? ""));
+    if (pr.state !== "closed" && changesRequested(comments, pr.head?.sha, login)) return { origin: "elsewhere", waiting: true };
+    const open = unanswered(comments, login, true).filter((c) => !(c.state === "APPROVED" && !c.body?.includes("?"))
+      && !(pr.merged_at && writtenAt(c) < Date.parse(pr.merged_at))
+      && (c.user?.type !== "Bot" || mentions(c, login)));
+    return { origin: "elsewhere", waiting: await anyWaiting(open, login, runner) };
+  } catch (error) {
+    if (isGone(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Whether somebody's latest verdict, a bot's included, requests changes to the latest commit, and
+ * the reader has not commented since. After a push the reviewer has to look again first.
+ */
+export function changesRequested(comments: Comment[], head: string | undefined, login: string): boolean {
+  const verdicts = new Map<string | undefined, Comment>();
+  for (const review of comments.filter((c) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(c.state ?? ""))
+    .sort((a, b) => writtenAt(a) - writtenAt(b))) verdicts.set(review.user?.login, review);
+  return [...verdicts.values()].some((review) => review.state === "CHANGES_REQUESTED" && review.commit_id === head
+    && !(writtenAt(review) < lastWritten(comments, login)));
+}
+
+/** When the reader last wrote something, or -Infinity. A bare approval is not an answer. */
+const lastWritten = (comments: Comment[], login: string): number =>
+  Math.max(...comments.filter((c) => c.user?.login === login && c.body?.trim()).map(writtenAt).filter((at) => !Number.isNaN(at)), -Infinity);
+
 /** NaN when the comment has no readable date. */
 const writtenAt = (comment: Comment): number => Date.parse(comment.submitted_at ?? comment.created_at ?? "");
 
 /**
  * Other people's comments the reader has not commented after. A review without text, such as a bare
  * approval, neither asks nor answers anything: its inline comments are in the list themselves. A
- * comment without a readable date counts, and so does one written in the same second.
+ * comment without a readable date counts, and so does one written in the same second. Bots only
+ * count `withBots`.
  */
-export function unanswered(comments: Comment[], login: string): Comment[] {
-  const written = comments.filter((c) => c.body?.trim());
-  const last = Math.max(...written.filter((c) => c.user?.login === login).map(writtenAt).filter((at) => !Number.isNaN(at)), -Infinity);
-  return written.filter((c) => isPersonOtherThan(c, login) && !(writtenAt(c) < last));
+export function unanswered(comments: Comment[], login: string, withBots = false): Comment[] {
+  const last = lastWritten(comments, login);
+  return comments.filter((c) => c.body?.trim() && !(writtenAt(c) < last)
+    && (isPersonOtherThan(c, login) || (withBots && c.user?.type === "Bot")));
 }
 
 /** `/take` or `/untake` at the start of a line, as the claim workflow reads them. */
@@ -415,10 +478,16 @@ export function answeredSince(comments: Comment[], login: string, closedAt: stri
  * as any @owner/name, which also matches scoped package names and so errs towards keeping.
  */
 export function personMentions(comments: Comment[], login: string): boolean {
+  return comments.some((c) => isPersonOtherThan(c, login) && mentions(c, login));
+}
+
+/**
+ * The lookarounds keep e-mail addresses, URL paths and @reader-bot from counting as @reader, while
+ * Markdown emphasis such as _@reader_ still does.
+ */
+function mentions({ body }: Comment, login: string): boolean {
   const handle = login.replace(/[^A-Za-z0-9-]/g, "");
-  // The lookarounds keep e-mail addresses, URL paths and @reader-bot from counting as @reader.
-  const mention = new RegExp(`(?<![A-Za-z0-9_./-])@(${handle}(?![A-Za-z0-9-])|[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)`, "i");
-  return comments.some((c) => isPersonOtherThan(c, login) && mention.test(c.body ?? ""));
+  return new RegExp(`(?<![A-Za-z0-9./-]|[A-Za-z0-9]_)@(${handle}(?![A-Za-z0-9-])|[A-Za-z0-9-]+/[A-Za-z0-9_.-]+)`, "i").test(body ?? "");
 }
 
 /**
@@ -440,7 +509,8 @@ async function mentionKeeps(
     case "renovate": return true;
     case "release":
     case "clear-all":
-    case "contribution": return false;
+    case "contribution":
+    case "elsewhere": return false;
     case "release-pr":
     case "prune":
     case "own-closed": {
@@ -462,18 +532,18 @@ export function notificationStatePath(): string {
 
 /**
  * Threads already decided were decided under the old rules, so a repository added to `clearAll`, or
- * turning `contributions` on, forgets everything but the mentions and the poll deadline, and the
- * next poll decides every thread again. Removing a repository or turning it off needs nothing: what
+ * turning a rule on, forgets everything but the mentions and the poll deadline, and the
+ * next poll decides every thread again. Removing a repository or turning a rule off needs nothing: what
  * was cleared stays cleared, and new threads are decided under the current settings.
  */
-export function forNewRules(state: SweepState, clearAll: string[], contributions = false): SweepState {
+export function forNewRules(state: SweepState, clearAll: string[], rules: Rule[] = []): SweepState {
   const repos = clearAll.map((repo) => repo.toLowerCase());
   const known = new Set(state.clearAllRepos ?? []);
-  const rules = { clearAllRepos: repos, ...(contributions && { contributions }) };
-  const { contributions: before, ...rest } = state;
-  if (repos.every((repo) => known.has(repo)) && (before || !contributions)) return { ...rest, ...rules };
+  const current = { clearAllRepos: repos, ...(rules.length > 0 && { rules }) };
+  const { rules: before = [], ...rest } = state;
+  if (repos.every((repo) => known.has(repo)) && rules.every((rule) => before.includes(rule))) return { ...rest, ...current };
   const { mentioned, nextPollAt } = state;
-  return { ...(mentioned && { mentioned }), ...(nextPollAt !== undefined && { nextPollAt }), ...rules };
+  return { ...(mentioned && { mentioned }), ...(nextPollAt !== undefined && { nextPollAt }), ...current };
 }
 
 /** An unreadable state file costs one full listing, so it resets rather than failing. */
@@ -502,8 +572,9 @@ export type SweepReport = { polled: boolean; cleared: Thread[]; errors: string[]
  * If-Modified-Since with a 200 even then, so it is not used. A changed first page, or the first
  * poll at least FULL_LISTING_MS after the last listing, costs a listing of every thread, one
  * request per 50, plus a few lookups for each thread in the reader's repositories not decided
- * before. Threads elsewhere cost none. A quiet inbox therefore costs one listing at the first poll
- * at least FULL_LISTING_MS after the previous one.
+ * before. Threads elsewhere cost none, except pull requests while `notificationClearElsewhere` is
+ * on. A quiet inbox therefore costs one listing at the first poll at least FULL_LISTING_MS after
+ * the previous one, plus the lookups for threads that wait for an answer.
  *
  * The listing never uses `since`. GitHub filters it by when a notification was last delivered,
  * not by the updated_at it reports, and the reader's own actions deliver nothing. Once `since` had
@@ -519,7 +590,7 @@ export async function sweep({
   dryRun = false,
   owners = [],
   clearAll = [],
-  contributions = false,
+  rules = [],
   fetch = defaultFetch,
   runner = defaultRunner,
   log = console.log,
@@ -529,12 +600,12 @@ export async function sweep({
   dryRun?: boolean;
   owners?: string[];
   clearAll?: string[];
-  contributions?: boolean;
+  rules?: Rule[];
   fetch?: Fetch;
   runner?: Runner;
   log?: (line: string) => void;
 }): Promise<SweepReport> {
-  const state = forNewRules(saved, clearAll, contributions);
+  const state = forNewRules(saved, clearAll, rules);
   if (state.nextPollAt !== undefined && now < state.nextPollAt) {
     return { polled: false, cleared: [], errors: [], state };
   }
@@ -547,7 +618,7 @@ export async function sweep({
   const polled: SweepState = { ...rest, ...(etag === undefined ? {} : { etag }), nextPollAt: now + interval * 1000 };
   const overdue = (at: number | undefined): boolean => at !== undefined && now - at >= FULL_LISTING_MS;
   const due = state.listedAt === undefined || overdue(state.listedAt)
-    || (contributions && Object.values(state.waiting ?? {}).some(overdue));
+    || (rules.length > 0 && Object.values(state.waiting ?? {}).some(overdue));
   if (first.status === 304 && !due) return { polled: true, cleared: [], errors: [], state: polled };
   if (first.status !== 200 && first.status !== 304) throw new Error(`GitHub answered ${first.status} for notifications`);
 
@@ -563,13 +634,13 @@ export async function sweep({
   const done: Thread[] = [];
   const errors: string[] = [];
   const waiting = Object.fromEntries(Object.entries(state.waiting ?? {}).filter(([id]) => listed.has(id)));
-  const me = reader(owners, runner, clearAll, contributions);
+  const me = reader(owners, runner, clearAll, rules);
   let undecidedListed = false;
   for (const thread of pages) {
     if (KEEP_REASONS.has(thread.reason)) mentioned[thread.id] = Math.max(mentioned[thread.id] ?? 0, Date.parse(thread.updated_at));
   }
   const undecided = threads.filter(({ id, updated_at }) =>
-    decided[id] !== updated_at || (contributions && overdue(waiting[id])));
+    decided[id] !== updated_at || (rules.length > 0 && overdue(waiting[id])));
   const decide = async (thread: Thread) => {
     const classified = await classify(thread, me, runner);
     const keep = classified === null || (classified.waiting ?? false)
@@ -618,8 +689,12 @@ export async function markDone(id: string, runner: Runner = defaultRunner): Prom
  */
 export async function runSweep(argv = process.argv): Promise<void> {
   const dryRun = argv.includes("--dry-run");
-  const { owners, notificationClearAllRepos: clearAll, notificationClearContributions: contributions } = loadSettings();
-  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll, contributions });
+  const { owners, notificationClearAllRepos: clearAll, ...settings } = loadSettings();
+  const rules: Rule[] = [
+    ...(settings.notificationClearContributions ? ["contributions" as const] : []),
+    ...(settings.notificationClearElsewhere ? ["elsewhere" as const] : []),
+  ];
+  const report = await sweep({ state: dryRun ? {} : loadSweepState(), dryRun, owners, clearAll, rules });
   if (!dryRun) saveSweepState(report.state);
   if (report.errors.length > 0) throw new Error(`${report.errors.length} lookups failed:\n${report.errors.join("\n")}`);
 }
