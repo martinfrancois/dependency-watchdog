@@ -32,7 +32,10 @@ requests. Then claim it by commenting `/take` on a line of its own, and wait unt
 before you open a pull request. If the issue has the `help wanted` or `good first issue` label,
 nobody holds it and no open pull request addresses it, a bot assigns it to you right away; otherwise
 it replies with the reason. Nobody can take an issue that someone else holds, and you can hold up to
-3 issues at a time (set in the [claim workflow](.github/workflows/claim-issue.yml)). For issues
+3 issues without an open pull request (set in the
+[claim workflow](.github/workflows/claim-issue.yml)). An issue doesn't count while you have an open
+pull request for it, including a draft. If the bot refuses a claim because of this limit and you
+have room again within 30 days, it tells you once, as long as the issue is still free. For issues
 without those labels, leave a comment asking if you can work on it and I'll get back to you. If you
 ask in plain words on a labelled issue ("can I take this?"), the bot answers once and tells you
 whether `/take` would work.
