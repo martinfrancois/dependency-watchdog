@@ -23,7 +23,7 @@ Add this to the private `config.json`, replacing the repository and absolute pat
 }
 ```
 
-`timeoutMinutes` must be an integer from `1` to `240`, and `maxAttempts` must be an integer from `1` to `5`.
+`timeoutMinutes` must be a number from `1` to `240`, and `maxAttempts` must be an integer from `1` to `5`.
 
 Check `codex login status` and `gh auth status`, then rerun `./install.sh`. The installer adds a
 recovery timer and a watchdog failure handler. The timer checks the durable queue every minute
