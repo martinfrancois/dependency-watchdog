@@ -1,3 +1,4 @@
+import { safeError } from "./diagnostics.ts";
 import { ChecksUndecided, validateResult, type Incident, type RecoveryResult } from "./recovery.ts";
 import type { RecoverySettings } from "./types.ts";
 
@@ -13,7 +14,7 @@ export async function processIncident(incident: Incident, settings: RecoverySett
   incident.status = "investigating";
   io.save(incident);
   try { await io.notify(incident); } catch (error) {
-    incident.notificationError = (error as Error).message;
+    incident.notificationError = safeError(error);
     io.save(incident);
   }
   while (incident.attempts < settings.maxAttempts) {
