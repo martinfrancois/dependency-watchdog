@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# Install the watchdog and prune timers for the current user.
+# Install the watchdog, recovery and prune timers for the current user.
 #
 # Safe to re-run: it reinstalls the units and restarts the timers. It refuses to enable anything
 # while credentials are missing, because a watchdog that cannot reach you is worse than none at
 # all: its silence reads as good news.
 #
 # Environment:
-#   ENABLE_PRUNE=0          install the watchdog only, leave the prune disabled
+#   ENABLE_PRUNE=0          leave the prune timer as it is, disabled on a first install
 #   ENABLE_NOTIFICATIONS=1  also clear Renovate threads from your GitHub notification inbox
 #   DEP_WATCHDOG_CONFIG_DIR override the config directory (default $XDG_CONFIG_HOME/dep-watchdog)
 set -euo pipefail
@@ -106,7 +106,7 @@ if [ "${ENABLE_PRUNE:-1}" = "1" ]; then
   systemctl --user enable --now dep-prune.timer
   say "watchdog, recovery, and prune timers enabled"
 else
-  say "watchdog and recovery timers enabled; prune left disabled (ENABLE_PRUNE=0)"
+  say "watchdog and recovery timers enabled; prune timer left as it was (ENABLE_PRUNE=0)"
 fi
 # Off unless asked for: it marks the operator's own notifications done, which an install script
 # must not start doing by surprise. The unit can only write its state directory, which it names
