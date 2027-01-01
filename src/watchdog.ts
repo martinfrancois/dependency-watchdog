@@ -1,7 +1,7 @@
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { ConfigDirUnset, loadSecrets, loadSettings, statePath } from "./config.ts";
+import { ConfigDirUnset, loadSecrets, loadSettings, statePath, writeJsonAtomic } from "./config.ts";
 import { inspect, deliver, forgetUnconfirmed, safeError, type Report } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
 import { pingHealthchecks, sendTelegram } from "./notify.ts";
@@ -37,10 +37,7 @@ export function loadState(): State {
 }
 
 export function saveState(state: State): void {
-  const file = statePath();
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 1), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  writeJsonAtomic(statePath(), state, 1);
 }
 
 export { decideNotifications } from "./diagnostics.ts";
@@ -117,10 +114,7 @@ export async function render(finding: Finding): Promise<string> {
 }
 
 export function saveReport(report: Report): void {
-  const file = path.join(path.dirname(statePath()), "last-run.json");
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  writeJsonAtomic(path.join(path.dirname(statePath()), "last-run.json"), report, 2);
 }
 
 export async function runWatchdog(): Promise<void> {

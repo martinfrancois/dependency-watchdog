@@ -325,7 +325,7 @@ test("JSON inspection and failed dry runs do not write state or contact notifier
 });
 
 test("writes parseable watchdog and prune reports and rejects malformed state shapes", async () => {
-  const { readFileSync, existsSync } = await import("node:fs");
+  const { readFileSync, readdirSync } = await import("node:fs");
   const { inspect } = await import("./diagnostics.ts");
   const { DEFAULTS } = await import("./config.ts");
   const { savePruneReport } = await import("./prune.ts");
@@ -337,7 +337,10 @@ test("writes parseable watchdog and prune reports and rejects malformed state sh
     saveReport(report);
     const saved = JSON.parse(readFileSync(path.join(dir, "dep-watchdog", "last-run.json"), "utf8"));
     assert.equal(saved.runId, report.runId);
-    assert.equal(existsSync(path.join(dir, "dep-watchdog", "last-run.json.tmp")), false);
+    assert.deepEqual(
+      readdirSync(path.join(dir, "dep-watchdog")).filter((entry) => entry.endsWith(".tmp")),
+      [],
+    );
     const prune = { startedAt: "2026-09-19T00:00:00Z", finishedAt: "2026-09-19T00:01:00Z", results: [{ repo: "o/r", error: "pnpm failed" }] };
     savePruneReport(prune);
     assert.deepEqual(JSON.parse(readFileSync(path.join(dir, "dep-watchdog", "last-prune.json"), "utf8")), prune);

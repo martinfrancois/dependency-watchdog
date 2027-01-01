@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { loadSettings, statePath } from "./config.ts";
+import { loadSettings, statePath, writeJsonAtomic } from "./config.ts";
 import { defaultRunner, gh, GH_EXEC_OPTIONS, type Runner } from "./github.ts";
 import { PRUNE_BRANCH_PREFIX } from "./prune.ts";
 
@@ -557,9 +557,7 @@ export function loadSweepState(file = notificationStatePath()): SweepState {
 }
 
 export function saveSweepState(state: SweepState, file = notificationStatePath()): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  writeJsonAtomic(file, state);
 }
 
 export type SweepReport = { polled: boolean; cleared: Thread[]; errors: string[]; state: SweepState };

@@ -1,22 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { statePath } from "./config.ts";
+import { statePath, writeJsonAtomic } from "./config.ts";
 import { makeIncident, shouldQueue, type Incident } from "./recovery.ts";
 import type { Finding, RecoverySettings } from "./types.ts";
 
 export function recoveryDirectory(): string { return path.join(path.dirname(statePath()), "recovery"); }
 export function writePrivate(file: string, value: unknown): void {
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2), { mode: 0o600 });
-    renameSync(temporary, file);
-  } catch (error) {
-    // A failed rename must not leave its temporary behind; a full disk produced one per minute.
-    rmSync(temporary, { force: true });
-    throw error;
-  }
+  writeJsonAtomic(file, value, 2);
 }
 export function saveIncident(incident: Incident): void {
   incident.updatedAt = new Date().toISOString();
