@@ -472,12 +472,18 @@ describe("defaultBranchBroken", () => {
 });
 
 describe("refreshMissing and repositories without a lockfile", () => {
+  const overdueMaintenance = pr({
+    head: { ref: "renovate/lock-file-maintenance", sha: "abc" },
+    created_at: ago(20 * DAY),
+  });
+
   test("says nothing when the repository has no lockfile to refresh", async () => {
     // Maven, Gradle, Ansible and Python repositories here commit no lockfile, so lockFileMaintenance
     // has nothing to do and its silence is correct. Reporting it would fire forever on a third of
     // the fleet, which is how a channel stops being read.
     const out = await refreshMissing("o/r", settings, deps({
       hasLockfile: async () => false,
+      openPullRequests: async () => [overdueMaintenance],
       gh: async () => [] as never,
     }));
     assert.deepEqual(out, []);
@@ -486,8 +492,10 @@ describe("refreshMissing and repositories without a lockfile", () => {
   test("still reports a repository that does have one", async () => {
     const out = await refreshMissing("o/r", settings, deps({
       hasLockfile: async () => true,
+      openPullRequests: async () => [overdueMaintenance],
       gh: async () => [] as never,
     }));
-    assert.equal(out.length, 0);
+    assert.equal(out.length, 1);
+    assert.equal(out[0]!.id, "refresh-stuck:o/r#1");
   });
 });
