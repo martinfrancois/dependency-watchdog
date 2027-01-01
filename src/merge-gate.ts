@@ -40,9 +40,19 @@ export async function inspectMergeGate(repo: string, number: number, localChecks
     comments: Page<{ body: string; author: Actor }>;
   } } } }).data.repository.pullRequest;
   const bot = (actor: Actor): boolean => actor?.__typename === "Bot" || Boolean(actor?.login.endsWith("[bot]"));
-  const botBodies = [...review.comments.nodes, ...review.reviews.nodes].filter((n) => bot(n.author)).map((n) => n.body);
+  const botBodies = review.comments.nodes.filter((n) => bot(n.author)).map((n) => n.body);
   const latestReviews = new Map<string, string>();
-  for (const r of review.reviews.nodes) if (bot(r.author) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) latestReviews.set(r.author!.login, r.state);
+  const bodiesByBot = new Map<string, string[]>();
+  for (const { author, state, body } of review.reviews.nodes) {
+    if (!author || !bot(author)) continue;
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)) latestReviews.set(author.login, state);
+    if (state === "DISMISSED") continue;
+    // Approval settles earlier findings by this bot, but can contain new ones.
+    const bodies = state === "APPROVED" ? [] : bodiesByBot.get(author.login) ?? [];
+    bodies.push(body);
+    bodiesByBot.set(author.login, bodies);
+  }
+  for (const bodies of bodiesByBot.values()) botBodies.push(...bodies);
   const checks: GateEvidence["checks"] = [];
   for (const c of pr.statusCheckRollup) {
     const state = (c.conclusion || c.state || c.status || "UNKNOWN").toUpperCase();

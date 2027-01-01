@@ -54,3 +54,22 @@ test("bot findings in a review body block the gate", async () => {
   review.reviews.nodes[0]!.body = null;
   assert.equal((await inspectMergeGate("owner/watchdog", 2, false, run)).allowed, false);
 });
+
+test("only dismissal or a later approval from the same bot settles review findings", async () => {
+  const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const entry = (state: string, body = "", login = "reviewer[bot]") => ({ state, body, author: { login, __typename: "Bot" } });
+  const finding = entry("COMMENTED", "2 issues found");
+  const approval = entry("APPROVED");
+  for (const [nodes, allowed] of [
+    [[entry("CHANGES_REQUESTED", "2 issues found"), approval], true],
+    [[entry("DISMISSED", "2 issues found")], true],
+    [[finding, entry("COMMENTED")], false],
+    [[finding, entry("APPROVED", "", "other[bot]")], false],
+    [[entry("APPROVED", "2 issues found")], false],
+    [[approval, finding], false],
+  ] as const) {
+    const review = { reviewThreads: page([]), reviews: page([...nodes]), comments: page([]) };
+    const run = async (args: string[]) => args.includes("user") ? '{"login":"owner"}' : args[0] === "pr" ? '{"state":"OPEN","headRefOid":"abc","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}]}' : JSON.stringify({ data: { repository: { pullRequest: review } } });
+    assert.equal((await inspectMergeGate("owner/watchdog", 2, false, run)).allowed, allowed, JSON.stringify(nodes));
+  }
+});
