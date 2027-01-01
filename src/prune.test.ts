@@ -151,6 +151,35 @@ other: true
     assert.ok(out.includes("# GHSA-0000-0000-0000 fixes a vulnerability in example."));
   });
 
+  test("preserves comments whose package name or version is a superstring of a removed entry", () => {
+    const yaml = `minimumReleaseAgeExclude:
+  # Renovate security update: foo@1.2.3
+  # Remove foo@1.2.3.
+  - foo@1.2.3
+  # Renovate security update: foo@1.2.30
+  - foo@1.2.30
+  # Renovate security update: foo@1.2.3-rc.1
+  - foo@1.2.3-rc.1
+  # Renovate security update: other-foo@1.2.3
+  - other-foo@1.2.3
+  # Renovate security update: @scope/foo@1.2.3
+  - "@scope/foo@1.2.3"
+`;
+    const out = removeEntries(yaml, ["foo@1.2.3"]);
+    assert.ok(!out.includes("# Renovate security update: foo@1.2.3\n"));
+    assert.ok(!out.includes("# Remove foo@1.2.3."));
+    assert.ok(out.includes("# Renovate security update: foo@1.2.30"));
+    assert.ok(out.includes("# Renovate security update: foo@1.2.3-rc.1"));
+    assert.ok(out.includes("# Renovate security update: other-foo@1.2.3"));
+    assert.ok(out.includes("# Renovate security update: @scope/foo@1.2.3"));
+    assert.deepEqual(parseExclusions(out), [
+      "foo@1.2.30",
+      "foo@1.2.3-rc.1",
+      "other-foo@1.2.3",
+      "@scope/foo@1.2.3",
+    ]);
+  });
+
   test("does not reach above the key past a blank line or another key", () => {
     const yaml = `# about the gate\nminimumReleaseAge: 10080\nminimumReleaseAgeExclude:\n  - a@1.0.0\nother: true\n`;
     assert.equal(removeEntries(yaml, ["a@1.0.0"]), "# about the gate\nminimumReleaseAge: 10080\nother: true\n");
