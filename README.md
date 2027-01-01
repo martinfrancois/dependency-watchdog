@@ -124,9 +124,9 @@ rather inject them.
 ### 6. Run it
 
 ```bash
-./install.sh                          # both jobs
-ENABLE_PRUNE=0 ./install.sh           # watchdog only, prune left disabled
-ENABLE_NOTIFICATIONS=1 ./install.sh   # both jobs plus the notification sweep
+./install.sh                          # watchdog, recovery and prune timers
+ENABLE_PRUNE=0 ./install.sh           # watchdog and recovery, prune timer left as it is
+ENABLE_NOTIFICATIONS=1 ./install.sh   # all three plus the notification sweep
 ```
 
 It refuses while anything is still `PLACEHOLDER`, resolves the chat id, dry runs, installs the
