@@ -4,12 +4,12 @@
  */
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { loadSettings, workspaceFileFor, statePath } from "./config.ts";
+import { loadSettings, workspaceFileFor, statePath, writeJsonAtomic } from "./config.ts";
 import { safeError } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
 import { resolveExecutable } from "./recovery-store.ts";
@@ -564,8 +564,5 @@ export async function runPrune({ discover = discoverRepos, prune = pruneRepo } =
 }
 
 export function savePruneReport(report: { startedAt: string; finishedAt: string; results: PruneResult[] }): void {
-  const file = path.join(path.dirname(statePath()), "last-prune.json");
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2), { mode: 0o600 });
-  renameSync(`${file}.tmp`, file);
+  writeJsonAtomic(path.join(path.dirname(statePath()), "last-prune.json"), report, 2);
 }

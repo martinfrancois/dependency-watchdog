@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { Secrets, Settings } from "./types.ts";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -241,4 +242,25 @@ export function loadSecrets({ required = true } = {}): Secrets {
     }
   }
   return secrets;
+}
+
+export function writeJsonAtomic(file: string, value: unknown, spaces?: number): void {
+  const serialized = JSON.stringify(value, null, spaces);
+  if (serialized === undefined) {
+    throw new TypeError("Value is not JSON-serializable");
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, serialized, { mode: 0o600 });
+    renameSync(temporary, file);
+  } catch (error) {
+    // A failed write or rename must not leave its temporary behind; a full disk produced one per minute.
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Preserve the original write or rename error.
+    }
+    throw error;
+  }
 }

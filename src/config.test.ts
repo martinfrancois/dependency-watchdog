@@ -1,6 +1,6 @@
 import test, { afterEach, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -216,4 +216,33 @@ test("recovery requires explicit boolean permission and bounded worker settings"
   }
   const m = loadWith({ "config.json": JSON.stringify({ recovery }) });
   assert.equal(m.loadSettings().recovery.allowWatchdogMerge, false);
+});
+
+describe("writeJsonAtomic", () => {
+  test("creates parent directories and preserves requested indentation", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wd-atomic-"));
+    dirs.push(dir);
+    const compact = path.join(dir, "nested", "compact.json");
+    const spaced = path.join(dir, "nested", "spaced.json");
+    cfg.writeJsonAtomic(compact, { a: 1 });
+    cfg.writeJsonAtomic(spaced, { a: 1 }, 2);
+    assert.equal(readFileSync(compact, "utf8"), '{"a":1}');
+    assert.equal(readFileSync(spaced, "utf8"), '{\n  "a": 1\n}');
+    assert.deepEqual(readdirSync(path.join(dir, "nested")).sort(), ["compact.json", "spaced.json"]);
+  });
+
+  test("removes the temporary file when rename or serialization fails", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "wd-atomic-fail-"));
+    dirs.push(dir);
+    const targetDir = path.join(dir, "occupied.json");
+    mkdirSync(targetDir);
+    assert.throws(() => cfg.writeJsonAtomic(targetDir, { ok: true }, 2));
+    assert.deepEqual(readdirSync(dir), ["occupied.json"]);
+
+    const uncreated = path.join(dir, "not-created", "bad.json");
+    assert.throws(() => cfg.writeJsonAtomic(uncreated, { n: 1n }, 2));
+    assert.throws(() => cfg.writeJsonAtomic(uncreated, undefined, 2), /not JSON-serializable/);
+    assert.equal(existsSync(path.dirname(uncreated)), false);
+    assert.deepEqual(readdirSync(dir), ["occupied.json"]);
+  });
 });
