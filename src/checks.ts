@@ -237,8 +237,8 @@ export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_E
 /** Per-repository pnpm cooldown from top-level `minimumReleaseAge` (in minutes), in ms, or null. */
 export function pnpmCooldownMs(yamlText: string): number | null {
   for (const line of yamlText.split(/\r?\n/)) {
-    const stripped = line.split("#", 1)[0] ?? "";
-    const match = /^minimumReleaseAge:\s*(.+?)\s*$/.exec(stripped);
+    // YAML starts a comment only at a # after whitespace, so `1#days` is a string and not a 1.
+    const match = /^minimumReleaseAge:\s+(.+?)(?:\s+#.*)?\s*$/.exec(line);
     if (!match) continue;
     const raw = match[1]!;
     if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)) return null;

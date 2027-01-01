@@ -294,6 +294,7 @@ describe("selectMatured", () => {
     assert.equal(pnpmCooldownMs("minimumReleaseAge: 0\n"), null);
     assert.equal(pnpmCooldownMs("minimumReleaseAge: -60\n"), null);
     assert.equal(pnpmCooldownMs("minimumReleaseAge: 7d\n"), null);
+    assert.equal(pnpmCooldownMs("minimumReleaseAge: 1#days\n"), null);
     assert.equal(pnpmCooldownMs("minimumReleaseAgeExclude:\n  - a@1.0.0\n"), null);
 
     const tenDaysOld = async () => now - 10 * DAY;
