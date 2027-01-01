@@ -104,9 +104,9 @@ systemctl --user enable --now dep-watchdog.timer
 systemctl --user enable --now dep-recovery.timer
 if [ "${ENABLE_PRUNE:-1}" = "1" ]; then
   systemctl --user enable --now dep-prune.timer
-  say "both timers enabled"
+  say "watchdog, recovery, and prune timers enabled"
 else
-  say "watchdog enabled; prune left disabled (ENABLE_PRUNE=0)"
+  say "watchdog and recovery timers enabled; prune left disabled (ENABLE_PRUNE=0)"
 fi
 # Off unless asked for: it marks the operator's own notifications done, which an install script
 # must not start doing by surprise. The unit can only write its state directory, which it names
