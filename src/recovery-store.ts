@@ -41,9 +41,16 @@ export function incidents(): Incident[] {
     .map((f) => readIncident(f.slice(0, -5))!);
 }
 export function resolveExecutable(command: string, searchPath = process.env.PATH ?? ""): string | null {
-  const candidates = command.includes(path.sep) ? [command] : searchPath.split(path.delimiter).map((dir) => path.join(dir, command));
+  if (!command) return null;
+  const candidates = command.includes(path.sep) || path.isAbsolute(command)
+    ? [command]
+    : searchPath.split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, command));
   for (const file of candidates) {
-    try { accessSync(file, constants.X_OK); return file; } catch {}
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {}
   }
   return null;
 }

@@ -4,7 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { accessSync, constants, lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import { loadSettings, workspaceFileFor, statePath } from "./config.ts";
 import { safeError } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
+import { resolveExecutable } from "./recovery-store.ts";
 import type { Settings } from "./types.ts";
 import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, publishedAt } from "./checks.ts";
 import {
@@ -315,17 +316,9 @@ async function pruneUv(repo: string, dir: string, file: string, text: string, se
 
 /** Find an executable the way a shell would, so the sandbox can mount the real file. */
 function which(command: string): string {
-  if (path.isAbsolute(command)) return realpathSync(command);
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(dir, command);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return realpathSync(candidate);
-    } catch {
-      // not in this directory
-    }
-  }
-  throw new Error(`${command} is not on PATH`);
+  const found = resolveExecutable(command);
+  if (!found) throw new Error(`${command} is not on PATH`);
+  return realpathSync(found);
 }
 
 const UV_LOCK = "uv.lock";
