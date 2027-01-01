@@ -1,5 +1,5 @@
 [Unit]
-Description=Queue recovery after the watchdog service fails
+Description=Queue recovery after the watchdog or prune service fails
 After=network-online.target
 
 [Service]

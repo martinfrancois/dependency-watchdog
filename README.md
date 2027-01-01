@@ -91,8 +91,8 @@ transferred to another account or loses its Renovate configuration. `node src/cl
 For monorepos, point `workspaceFiles` at wherever the pnpm settings actually live. For a uv
 repository, point it at `pyproject.toml`; a path ending in that name switches the repository to the uv
 format described below. The prune runs `uvCommand` (default `uv`) for those, and the unit's `PATH`
-holds only node's directory and the system directories, so give the absolute path to a uv installed
-by a version manager. Set `commitName`
+holds only node's directory, `~/.local/bin`, and the system directories, so give the absolute path
+to a uv installed by a version manager. Set `commitName`
 and `commitEmail` before enabling the prune; it refuses to push without them rather than attributing
 automated commits to whatever identity happens to be on the machine.
 
@@ -387,7 +387,7 @@ Normal scheduled runs save these files under `$XDG_STATE_HOME/dep-watchdog`, def
 - `last-run.json` contains the latest watchdog inspection and delivery acknowledgements.
 - `last-prune.json` contains the most recent prune results per repository, including errors.
 
-The journal also receives JSON `check`, `finding`, and `run` events. Search by the finding ID in an
+The journal also receives JSON `discovery`, `check`, `finding`, and `run` events. Search by the finding ID in an
 alert to recover the evidence and reason for sending it. Journal retention follows the server's
 journald configuration. The latest report files replace their previous versions.
 

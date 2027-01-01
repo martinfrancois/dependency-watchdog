@@ -15,13 +15,15 @@ Add this to the private `config.json`, replacing the repository and absolute pat
     "codexCommand": "codex",
     "watchdogRepo": "upstream-owner/dependency-watchdog",
     "watchdogCheckout": "/opt/dependency-watchdog",
-    "workspaceRoot": "/var/tmp/dependency-watchdog-repairs",
+    "workspaceRoot": "/var/tmp/dep-watchdog-recovery",
     "timeoutMinutes": 90,
     "maxAttempts": 2,
     "allowWatchdogMerge": false
   }
 }
 ```
+
+`timeoutMinutes` must be an integer from `1` to `240`, and `maxAttempts` must be an integer from `1` to `5`.
 
 Check `codex login status` and `gh auth status`, then rerun `./install.sh`. The installer adds a
 recovery timer and a watchdog failure handler. The timer checks the durable queue every minute
