@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { DEFAULTS } from "./config.ts";
 import { defaultDeps } from "./checks.ts";
 import { inspect } from "./diagnostics.ts";
@@ -436,4 +438,52 @@ test("a private write that cannot land removes its temporary file", () => {
     assert.throws(() => writePrivate(target, { any: "value" }));
     assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".tmp")), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("cli-recovery.ts prints redacted errors without URLs or control bytes and --status prints []", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-cli-recovery-test-"));
+  const stateDir = path.join(dir, "state");
+  const configDir = path.join(dir, "config");
+  mkdirSync(stateDir);
+  mkdirSync(configDir);
+  const cliPath = path.resolve(import.meta.dirname, "cli-recovery.ts");
+  const env = {
+    ...process.env,
+    XDG_STATE_HOME: stateDir,
+    DEP_WATCHDOG_CONFIG_DIR: configDir,
+    TELEGRAM_BOT_TOKEN: "fixture-token",
+    TELEGRAM_CHAT_ID: "1",
+    HEALTHCHECKS_PING_URL: "https://example.test",
+  };
+  const prior = process.env.XDG_STATE_HOME;
+  try {
+    const emptyStatus = spawnSync(process.execPath, [cliPath, "--status"], { env, encoding: "utf8" });
+    assert.equal(emptyStatus.status, 0);
+    assert.equal(emptyStatus.stdout.trim(), "[]");
+
+    process.env.XDG_STATE_HOME = stateDir;
+    rememberRecoverySettings({ ...DEFAULTS.recovery, enabled: true });
+    const incident = makeIncident(finding);
+    incident.status = "blocked";
+    saveIncident(incident);
+
+    const stubPath = path.join(dir, "stub.mjs");
+    writeFileSync(
+      stubPath,
+      'globalThis.fetch = async () => { throw new Error("https://api.example.test/botFIXTURE/sendMessage\\u001b[31m down"); };\n',
+    );
+    const failed = spawnSync(process.execPath, ["--import", pathToFileURL(stubPath).href, cliPath], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /<redacted-url>/);
+    assert.doesNotMatch(failed.stderr, /https?:\/\/api\.example\.test/);
+    assert.doesNotMatch(failed.stderr, /botFIXTURE/);
+    assert.ok(!failed.stderr.includes("\u001b"), "stderr must not contain raw escape bytes");
+  } finally {
+    if (prior === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prior;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
