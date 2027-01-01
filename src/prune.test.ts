@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { statePath } from "./config.ts";
 import { assertPruneOutcome, removeEntries, runPrune, selectMatured, wrapBody } from "./prune.ts";
-import { parseExclusions } from "./checks.ts";
+import { parseExclusions, pnpmCooldownMs } from "./checks.ts";
 
 test("redacts failed repository errors before saving the prune report", async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "watchdog-prune-redaction-"));
@@ -286,6 +286,22 @@ describe("selectMatured", () => {
     const ages: Record<string, number> = { "b@1.0.0": now - 30 * DAY, "a@1.0.0": now - 30 * DAY };
     const out = await selectMatured(["b@1.0.0", "a@1.0.0"], cutoff, async (e) => ages[e] ?? null, now);
     assert.deepEqual(out, ["b@1.0.0", "a@1.0.0"]);
+  });
+
+  test("honors minimumReleaseAge from pnpm-workspace.yaml and falls back when omitted or invalid", async () => {
+    assert.equal(pnpmCooldownMs("minimumReleaseAge: 20160 # 14 days\n"), 14 * DAY);
+    assert.equal(pnpmCooldownMs("  minimumReleaseAge: 20160\n"), null);
+    assert.equal(pnpmCooldownMs("minimumReleaseAge: 0\n"), null);
+    assert.equal(pnpmCooldownMs("minimumReleaseAge: -60\n"), null);
+    assert.equal(pnpmCooldownMs("minimumReleaseAge: 7d\n"), null);
+    assert.equal(pnpmCooldownMs("minimumReleaseAgeExclude:\n  - a@1.0.0\n"), null);
+
+    const tenDaysOld = async () => now - 10 * DAY;
+    const repoCutoff = pnpmCooldownMs("minimumReleaseAge: 20160 # 14 days\n") ?? cutoff;
+    assert.deepEqual(await selectMatured(["pkg@1.0.0"], repoCutoff, tenDaysOld, now), []);
+
+    const fallbackCutoff = pnpmCooldownMs("minimumReleaseAgeExclude:\n  - pkg@1.0.0\n") ?? cutoff;
+    assert.deepEqual(await selectMatured(["pkg@1.0.0"], fallbackCutoff, tenDaysOld, now), ["pkg@1.0.0"]);
   });
 });
 

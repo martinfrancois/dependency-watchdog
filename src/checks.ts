@@ -209,10 +209,11 @@ export async function staleExclusions(
     const entries = parseUvExclusions(text);
     stale.push(...maturedUvEntries(entries, uvCooldownMs(text) ?? cutoff, Date.now()).map(describeUvEntry));
   } else {
+    const pnpmCutoff = pnpmCooldownMs(text) ?? cutoff;
     for (const entry of parseExclusions(text)) {
       const published = await deps.publishedAt(entry);
       if (published === null) throw new Error(`Cannot determine release age for ${entry}`);
-      if (Date.now() - published >= cutoff) stale.push(entry);
+      if (Date.now() - published >= pnpmCutoff) stale.push(entry);
     }
   }
   if (!stale.length) return [];
@@ -232,6 +233,20 @@ export async function staleExclusions(
 /** The pnpm workspace key that lists release-age exemptions. */
 export const PNPM_EXCLUDE_KEY = "minimumReleaseAgeExclude";
 export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_EXCLUDE_KEY}:\\s*$`).test(line);
+
+/** Per-repository pnpm cooldown from top-level `minimumReleaseAge` (in minutes), in ms, or null. */
+export function pnpmCooldownMs(yamlText: string): number | null {
+  for (const line of yamlText.split(/\r?\n/)) {
+    const stripped = line.split("#", 1)[0] ?? "";
+    const match = /^minimumReleaseAge:\s*(.+?)\s*$/.exec(stripped);
+    if (!match) continue;
+    const raw = match[1]!;
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw)) return null;
+    const minutes = Number(raw);
+    return Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : null;
+  }
+  return null;
+}
 
 /**
  * Pull `name@version` items out of a minimumReleaseAgeExclude block.
