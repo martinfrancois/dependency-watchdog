@@ -82,8 +82,9 @@ export function removeEntries(yamlText: string, doomed: string[]): string {
   const body = lines.slice(start + 1, end);
   const entryOf = (l: string): string => l.trim().slice(2).trim().replace(/^["']|["']$/g, "");
   // A comment that names a removed entry describes that entry (Renovate writes one per security
-  // fix), so it goes with it. Comments that name nothing are general and stay.
-  const namesDoomed = (l: string): boolean => doomed.some((entry) => l.includes(entry));
+  // fix), so it goes with it. Comments that name nothing or only a superstring stay.
+  const doomedPatterns = doomed.map(wholeName);
+  const namesDoomed = (l: string): boolean => doomedPatterns.some((pattern) => pattern.test(l));
   const kept = body.filter((l) => (isItem(l) ? !doomed.includes(entryOf(l)) : !namesDoomed(l)));
   const keptItems = kept.filter(isItem);
 
