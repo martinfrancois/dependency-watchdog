@@ -14,7 +14,7 @@ import { safeError } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
 import { resolveExecutable } from "./recovery-store.ts";
 import type { Settings } from "./types.ts";
-import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, publishedAt } from "./checks.ts";
+import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, pnpmCooldownMs, publishedAt } from "./checks.ts";
 import {
   assertSameVersions, assertUvOutcome, describeUvEntry, expectedLockAfterPrune, isUvSettingsFile, maturedUvEntries, parseUvExclusions,
   assertVisible, PREFLIGHT, removeUvEntries, sandboxArgs, sandboxedUv, uvCooldownMs,
@@ -201,7 +201,7 @@ async function pruneRepo(repo: string, settings: Settings): Promise<PruneResult>
 
 async function prunePnpm(repo: string, dir: string, file: string, text: string, settings: Settings): Promise<PruneResult> {
   const full = path.join(dir, file);
-  const cutoff = settings.thresholds.cooldownDays * 24 * 3600_000;
+  const cutoff = pnpmCooldownMs(text) ?? settings.thresholds.cooldownDays * 24 * 3600_000;
   const entries = parseExclusions(text);
   if (!entries.length) return { repo, pruned: [] };
 

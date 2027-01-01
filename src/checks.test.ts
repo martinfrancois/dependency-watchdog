@@ -6,6 +6,7 @@ import {
   defaultBranchBroken,
   isRenovateCommit,
   verdictFor,
+  pnpmCooldownMs,
   publishedAt,
   refreshMissing,
   securityPrsStuck,
@@ -274,6 +275,33 @@ describe("staleExclusions", () => {
   test("is silent when the file has no exclusions", async () => {
     const out = await staleExclusions("o/r", settings, deps({ fileContents: async () => "minimumReleaseAge: 10080\n" }));
     assert.deepEqual(out, []);
+  });
+
+  test("uses minimumReleaseAge from pnpm-workspace.yaml before thresholds.cooldownDays", async () => {
+    // 10 days old: past global cooldownDays (7d), still inside repository minimumReleaseAge (14d = 20160m).
+    const tenDaysOld = Date.now() - 10 * DAY;
+    const withLongerCooldown = `minimumReleaseAge: 20160 # 14 days\nminimumReleaseAgeExclude:\n  - pkg@1.0.0\n`;
+    assert.deepEqual(
+      await staleExclusions("o/r", settings, deps({
+        fileContents: async () => withLongerCooldown,
+        publishedAt: async () => tenDaysOld,
+      })),
+      [],
+    );
+
+    // Once omitted or invalid, falls back to thresholds.cooldownDays (7d) and reports the 10-day entry.
+    for (const fallbackYaml of [
+      `minimumReleaseAgeExclude:\n  - pkg@1.0.0\n`,
+      `minimumReleaseAge: 0\nminimumReleaseAgeExclude:\n  - pkg@1.0.0\n`,
+      `minimumReleaseAge: not-a-number\nminimumReleaseAgeExclude:\n  - pkg@1.0.0\n`,
+    ]) {
+      const out = await staleExclusions("o/r", settings, deps({
+        fileContents: async () => fallbackYaml,
+        publishedAt: async () => tenDaysOld,
+      }));
+      assert.equal(out.length, 1);
+      assert.deepEqual(out[0]!.entries, ["pkg@1.0.0"]);
+    }
   });
 
   describe("in a uv repository", () => {

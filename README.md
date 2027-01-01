@@ -241,7 +241,9 @@ install may resolve, including one a person runs by hand. The second is what mak
 The exclude list is the escape hatch for the case that motivates it: a critical fix published an
 hour ago, which the cooldown would otherwise block for a week. Adding the exact version there lets
 that one install through and leaves the gate closed for everything else. Those entries are meant to
-be temporary, and forgetting to remove them is exactly what this project watches for.
+be temporary, and forgetting to remove them is exactly what this project watches for. The cooldown
+is read from `minimumReleaseAge` in `pnpm-workspace.yaml` when set, and falls back to
+`thresholds.cooldownDays` otherwise.
 
 The matching Renovate side, so the two agree rather than fighting:
 
