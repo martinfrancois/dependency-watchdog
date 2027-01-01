@@ -62,10 +62,10 @@ test("a verified watchdog repair completes as resolved", async () => {
 test("a broken notifier does not prevent investigation or lose the completed repair", async () => {
   const incident = fresh(); let executed = 0;
   await assert.rejects(processIncident(incident, DEFAULTS.recovery, io({
-    notify: async () => { throw new Error("notifier broken"); },
+    notify: async () => { throw new Error("\u001bnotifier broken https://example.test/private?key=fixture"); },
     execute: async () => { executed++; return result; },
   })), /notifier broken/);
   assert.equal(executed, 1);
   assert.equal(incident.status, "review");
-  assert.equal(incident.notificationError, "notifier broken");
+  assert.equal(incident.notificationError, "notifier broken <redacted-url>");
 });
