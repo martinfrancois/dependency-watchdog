@@ -10,6 +10,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { loadSettings, workspaceFileFor, statePath } from "./config.ts";
+import { safeError } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
 import type { Settings } from "./types.ts";
 import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, publishedAt } from "./checks.ts";
@@ -529,7 +530,7 @@ export async function publishPrune(repo: string, dir: string, change: PruneChang
   return await execute("gh", ["pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body", prBody], dir);
 }
 
-export async function runPrune(): Promise<void> {
+export async function runPrune({ discover = discoverRepos, prune = pruneRepo } = {}): Promise<void> {
   const startedAt = new Date().toISOString();
   const settings = loadSettings();
   if (!DRY_RUN && (!settings.commitName || !settings.commitEmail)) {
@@ -540,11 +541,11 @@ export async function runPrune(): Promise<void> {
     );
   }
   const results: PruneResult[] = [];
-  for (const repo of (await discoverRepos(settings)).repos) {
+  for (const repo of (await discover(settings)).repos) {
     try {
-      results.push(await pruneRepo(repo, settings));
+      results.push(await prune(repo, settings));
     } catch (error) {
-      results.push({ repo, error: (error as Error).message });
+      results.push({ repo, error: safeError(error) });
       process.exitCode = 1;
       if (error instanceof PrunePushRejected) break;
     }

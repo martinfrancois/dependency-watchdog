@@ -18,7 +18,7 @@ export async function notifyIncident(incident: Incident, reminder = false): Prom
   if (!reminder && incident.notifiedStatus === incident.status) return;
   try { await sendTelegram(loadSecrets(), statusMessage(incident)); }
   catch (error) {
-    incident.notificationError = (error as Error).message;
+    incident.notificationError = safeError(error);
     saveDelivery(incident, incident.notificationError);
     throw error;
   }
@@ -28,7 +28,7 @@ export async function notifyIncident(incident: Incident, reminder = false): Prom
 }
 export function queueWatchdogFailure(error: unknown, settings: RecoverySettings): Incident {
   return enqueue({ id: `watchdog-failure:${settings.watchdogRepo}`, kind: "dependency watchdog could not complete a run",
-    repo: settings.watchdogRepo, url: `https://github.com/${settings.watchdogRepo}`, title: String(error instanceof Error ? error.message : error).replace(/https?:\/\/\S+/g, "<redacted-url>") }, settings);
+    repo: settings.watchdogRepo, url: `https://github.com/${settings.watchdogRepo}`, title: safeError(error) }, settings);
 }
 export async function executeCodex(incident: Incident, settings: RecoverySettings, run = command): Promise<unknown> {
   const executable = resolveExecutable(settings.codexCommand);

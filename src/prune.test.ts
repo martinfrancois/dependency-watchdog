@@ -1,8 +1,40 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
-import { assertPruneOutcome, removeEntries, selectMatured, wrapBody } from "./prune.ts";
+import { statePath } from "./config.ts";
+import { assertPruneOutcome, removeEntries, runPrune, selectMatured, wrapBody } from "./prune.ts";
 import { parseExclusions } from "./checks.ts";
+
+test("redacts failed repository errors before saving the prune report", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-prune-redaction-"));
+  const names = ["DEP_WATCHDOG_CONFIG_DIR", "XDG_STATE_HOME"];
+  const before = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  const priorExitCode = process.exitCode;
+  t.after(() => {
+    process.exitCode = priorExitCode;
+    for (const name of names) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.DEP_WATCHDOG_CONFIG_DIR = dir;
+  process.env.XDG_STATE_HOME = dir;
+  writeFileSync(path.join(dir, "config.json"), JSON.stringify({ commitName: "Test", commitEmail: "test@example.test" }));
+  const log = t.mock.method(console, "error", () => {});
+
+  await assert.rejects(runPrune({
+    discover: async () => ({ repos: ["o/r"], owners: ["o"], excluded: [] }),
+    prune: async () => { throw new Error("\u001bprune failed https://example.test/private?key=fixture"); },
+  }), /one or more repositories failed/);
+
+  const report = JSON.parse(readFileSync(path.join(path.dirname(statePath()), "last-prune.json"), "utf8"));
+  assert.deepEqual(report.results, [{ repo: "o/r", error: "prune failed <redacted-url>" }]);
+  assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["  o/r: FAILED prune failed <redacted-url>"]]);
+});
 
 /**
  * These two functions are tested together because the safety invariant in pruneRepo depends on

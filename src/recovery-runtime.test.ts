@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DEFAULTS } from "./config.ts";
 import { defaultDeps } from "./checks.ts";
@@ -29,9 +30,25 @@ test("durable queue deduplicates, records unavailable Codex, and preserves priva
     assert.equal(realpathSync(resolveExecutable("node")!), realpathSync(process.execPath));
     assert.equal(resolveExecutable("missing-tool", dir), null);
     incident.status = "resolved"; saveIncident(incident); assert.equal(enqueue(finding, settings).attempts, 0);
-    const error = queueWatchdogFailure(new Error("failed https://secret.example/token"), settings);
-    assert.doesNotMatch(error.finding.title!, /secret/);
   } finally { if (prior === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = prior; rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("redacts a watchdog failure title before saving the incident", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-incident-redaction-"));
+  const prior = process.env.XDG_STATE_HOME;
+  t.after(() => {
+    if (prior === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.XDG_STATE_HOME = dir;
+  const incident = queueWatchdogFailure(
+    new Error("\u001bwatchdog failed https://example.test/private?key=fixture"),
+    { ...DEFAULTS.recovery, codexCommand: process.execPath },
+  );
+
+  assert.equal(readIncident(incident.key)?.finding.title, "watchdog failed <redacted-url>");
+  assert.equal(incident.finding.title, "watchdog failed <redacted-url>");
 });
 
 test("a fresh notification retries a blocked output path only when Codex never started work", () => {
@@ -312,8 +329,8 @@ test("review status follows subsequent CI failures and independently checks merg
   assert.equal(incident.status, "blocked");
 });
 
-test("a delayed reminder preserves a newer worker result and failed deliveries remain visible", async () => {
-  const dir = mkdtempSync("/var/tmp/watchdog-delivery-test-");
+test("a delayed reminder preserves a newer worker result and redacts failed deliveries", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-delivery-test-"));
   const names = ["XDG_STATE_HOME", "DEP_WATCHDOG_CONFIG_DIR", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "HEALTHCHECKS_PING_URL"];
   const before = Object.fromEntries(names.map((n) => [n, process.env[n]])); const oldFetch = globalThis.fetch;
   process.env.XDG_STATE_HOME = dir; process.env.DEP_WATCHDOG_CONFIG_DIR = path.join(dir, "config");
@@ -326,9 +343,12 @@ test("a delayed reminder preserves a newer worker result and failed deliveries r
     assert.equal(readIncident(stale.key)!.status, "review");
     assert.deepEqual(readIncident(stale.key)!.result, result);
     assert.equal(readIncident(stale.key)!.notifiedStatus, "queued");
-    globalThis.fetch = async () => { throw new Error("telegram unavailable"); };
+    globalThis.fetch = async () => { throw new Error("\u001btelegram unavailable https://example.test/private?key=fixture"); };
     await assert.rejects(notifyIncident(latest), /telegram unavailable/);
-    assert.equal(readIncident(stale.key)!.notificationError, "telegram unavailable");
+    const delivery = JSON.parse(readFileSync(path.join(recoveryDirectory(), `${stale.key}.delivery.json`), "utf8"));
+    assert.equal(delivery.error, "telegram unavailable <redacted-url>");
+    assert.equal(latest.notificationError, "telegram unavailable <redacted-url>");
+    assert.equal(readIncident(stale.key)!.notificationError, "telegram unavailable <redacted-url>");
     assert.equal(readIncident(stale.key)!.notifiedStatus, "queued");
     globalThis.fetch = (async () => ({ ok: true })) as unknown as typeof fetch;
     await notifyIncident(latest);
