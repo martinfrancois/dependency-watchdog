@@ -487,3 +487,19 @@ test("cli-recovery.ts prints redacted errors without URLs or control bytes and -
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("resolveExecutable ignores directories and finds a real executable later on PATH", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-exec-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const firstBin = path.join(dir, "first");
+  const secondBin = path.join(dir, "second");
+  const fakeDir = path.join(firstBin, "codex");
+  const realExec = path.join(secondBin, "codex");
+  mkdirSync(fakeDir, { recursive: true });
+  mkdirSync(secondBin, { recursive: true });
+  writeFileSync(realExec, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  assert.equal(resolveExecutable(fakeDir), null);
+  assert.equal(resolveExecutable("codex", firstBin), null);
+  assert.equal(resolveExecutable("codex", `${firstBin}${path.delimiter}${secondBin}`), realExec);
+});
