@@ -2,6 +2,7 @@
  * Propose validated PRs removing matured release-age exemptions.
  * A scheduled job avoids making the passage of time fail an unrelated commit's CI.
  */
+import { parseDryRun } from "./arguments.ts";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
@@ -21,7 +22,6 @@ import {
 } from "./uv.ts";
 
 const run = promisify(execFile);
-const DRY_RUN = process.argv.includes("--dry-run");
 
 
 const SUBPROCESS_TIMEOUT_MS = 180_000;
@@ -183,11 +183,11 @@ export function assertPruneOutcome(
   }
 }
 
-async function pruneRepo(repo: string, settings: Settings): Promise<PruneResult> {
+async function pruneRepo(repo: string, settings: Settings, dryRun: boolean): Promise<PruneResult> {
   const file = workspaceFileFor(settings, repo);
   const dir = mkdtempSync(path.join(tmpdir(), "prune-"));
   try {
-    await git(dir, "clone", ...(DRY_RUN ? ["--depth", "1"] : []), "--quiet", `https://github.com/${repo}.git`, ".");
+    await git(dir, "clone", ...(dryRun ? ["--depth", "1"] : []), "--quiet", `https://github.com/${repo}.git`, ".");
     let text: string;
     try {
       text = readFileSync(path.join(dir, file), "utf8");
@@ -195,14 +195,14 @@ async function pruneRepo(repo: string, settings: Settings): Promise<PruneResult>
       return { repo, skipped: "no workspace file" };
     }
     return isUvSettingsFile(file)
-      ? await pruneUv(repo, dir, file, text, settings)
-      : await prunePnpm(repo, dir, file, text, settings);
+      ? await pruneUv(repo, dir, file, text, settings, dryRun)
+      : await prunePnpm(repo, dir, file, text, settings, dryRun);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-async function prunePnpm(repo: string, dir: string, file: string, text: string, settings: Settings): Promise<PruneResult> {
+async function prunePnpm(repo: string, dir: string, file: string, text: string, settings: Settings, dryRun: boolean): Promise<PruneResult> {
   const full = path.join(dir, file);
   const cutoff = pnpmCooldownMs(text) ?? settings.thresholds.cooldownDays * 24 * 3600_000;
   const entries = parseExclusions(text);
@@ -211,7 +211,7 @@ async function prunePnpm(repo: string, dir: string, file: string, text: string, 
   const matured = await selectMatured(entries, cutoff, publishedAt);
   if (!matured.length) return { repo, pruned: [] };
 
-  if (DRY_RUN) return { repo, pruned: matured, dryRun: true };
+  if (dryRun) return { repo, pruned: matured, dryRun: true };
 
   const next = removeEntries(text, matured);
 
@@ -286,14 +286,14 @@ export async function validatePnpm(cwd: string, execute: PnpmRunner = run): Prom
  * it would have to build, and all of it runs inside bubblewrap; see sandboxArgs. The pnpm prune
  * passes --ignore-scripts for the same reason.
  */
-async function pruneUv(repo: string, dir: string, file: string, text: string, settings: Settings): Promise<PruneResult> {
+async function pruneUv(repo: string, dir: string, file: string, text: string, settings: Settings, dryRun: boolean): Promise<PruneResult> {
   const full = path.join(dir, file);
   const entries = parseUvExclusions(text);
   const cooldown = uvCooldownMs(text) ?? settings.thresholds.cooldownDays * 24 * 3600_000;
   const matured = maturedUvEntries(entries, cooldown, Date.now());
   if (!matured.length) return { repo, pruned: [] };
   const labels = matured.map(describeUvEntry);
-  if (DRY_RUN) return { repo, pruned: labels, dryRun: true };
+  if (dryRun) return { repo, pruned: labels, dryRun: true };
 
   const lockFile = path.posix.join(path.posix.dirname(file), UV_LOCK);
   const lockBefore = readFileSync(path.join(dir, lockFile), "utf8");
@@ -534,10 +534,11 @@ export async function publishPrune(repo: string, dir: string, change: PruneChang
   return await execute("gh", ["pr", "create", "--repo", repo, "--base", base, "--head", branch, "--title", title, "--body", prBody], dir);
 }
 
-export async function runPrune({ discover = discoverRepos, prune = pruneRepo } = {}): Promise<void> {
+export async function runPrune({ discover = discoverRepos, prune = pruneRepo } = {}, argv = process.argv.slice(2)): Promise<void> {
+  const dryRun = parseDryRun(argv);
   const startedAt = new Date().toISOString();
   const settings = loadSettings();
-  if (!DRY_RUN && (!settings.commitName || !settings.commitEmail)) {
+  if (!dryRun && (!settings.commitName || !settings.commitEmail)) {
     throw new Error(
       'Set "commitName" and "commitEmail" in the settings file before the prune may push. ' +
         "Commits need an author, and guessing one would attribute automated changes to whoever " +
@@ -547,7 +548,7 @@ export async function runPrune({ discover = discoverRepos, prune = pruneRepo } =
   const results: PruneResult[] = [];
   for (const repo of (await discover(settings)).repos) {
     try {
-      results.push(await prune(repo, settings));
+      results.push(await prune(repo, settings, dryRun));
     } catch (error) {
       results.push({ repo, error: safeError(error) });
       process.exitCode = 1;
@@ -567,7 +568,7 @@ export async function runPrune({ discover = discoverRepos, prune = pruneRepo } =
     }
   }
 
-  if (DRY_RUN) return;
+  if (dryRun) return;
   savePruneReport({ startedAt, finishedAt: new Date().toISOString(), results });
   if (process.exitCode === 1) throw new Error("one or more repositories failed");
   // Only the daily watchdog may acknowledge its heartbeat. A prune must not mask its failure.

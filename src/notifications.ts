@@ -1,3 +1,4 @@
+import { parseDryRun } from "./arguments.ts";
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -685,8 +686,8 @@ export async function markDone(id: string, runner: Runner = defaultRunner): Prom
  * A dry run starts from empty state, so it lists the whole inbox instead of waiting for a change.
  * State is saved before lookup errors fail the run, so the threads that were cleared stay cleared.
  */
-export async function runSweep(argv = process.argv): Promise<void> {
-  const dryRun = argv.includes("--dry-run");
+export async function runSweep(argv = process.argv.slice(2)): Promise<void> {
+  const dryRun = parseDryRun(argv);
   const { owners, notificationClearAllRepos: clearAll, ...settings } = loadSettings();
   const rules: Rule[] = [
     ...(settings.notificationClearContributions ? ["contributions" as const] : []),

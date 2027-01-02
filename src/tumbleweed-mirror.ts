@@ -1,3 +1,4 @@
+import { parseDryRun } from "./arguments.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
@@ -141,8 +142,9 @@ export async function mirror({ owner, now = Date.now(), dryRun = false, run = de
   return report;
 }
 
-export async function runMirror(run: Run = defaultRun): Promise<void> {
+export async function runMirror(run: Run = defaultRun, argv = process.argv.slice(2)): Promise<void> {
+  const dryRun = parseDryRun(argv);
   const owner = process.env.GITHUB_REPOSITORY_OWNER ?? "";
-  const report = await mirror({ owner, dryRun: process.argv.includes("--dry-run"), run });
+  const report = await mirror({ owner, dryRun, run });
   console.log(JSON.stringify(report));
 }

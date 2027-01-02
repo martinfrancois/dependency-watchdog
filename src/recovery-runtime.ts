@@ -1,3 +1,4 @@
+import { parseRecovery } from "./arguments.ts";
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -197,16 +198,16 @@ export function readRecoverySettings(): RecoverySettings {
 // A lock without a usable pid may belong to a worker that is still starting for this long.
 export const LOCK_STARTUP_GRACE_MS = 60_000;
 function processAlive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch { return false; } }
-export async function runRecovery(options: { settings?: RecoverySettings; io?: import("./recovery-worker.ts").WorkerIO } = {}): Promise<void> {
-  if (process.argv.includes("--status")) { console.log(JSON.stringify(incidents(), null, 2)); return; }
+export async function runRecovery(options: { settings?: RecoverySettings; io?: import("./recovery-worker.ts").WorkerIO } = {}, argv = process.argv.slice(2)): Promise<void> {
+  const flags = parseRecovery(argv);
+  if (flags.status) { console.log(JSON.stringify(incidents(), null, 2)); return; }
   const settings = options.settings ?? readRecoverySettings();
   if (!settings.enabled) return;
   // These flags only queue work for the timer's next run of dep-recovery.service. systemd never
   // starts a unit that is still running, so the timer and the rescue unit cannot both find a stale
   // lock and both take it over. A manual run without flags can still meet the timer's worker.
-  const retry = process.argv.indexOf("--retry");
-  if (retry !== -1) { retryIncident(process.argv[retry + 1] ?? ""); return; }
-  if (process.argv.includes("--watchdog-failure")) {
+  if (flags.retry !== undefined) { retryIncident(flags.retry); return; }
+  if (flags["watchdog-failure"]) {
     queueWatchdogFailure("systemd reported a failed watchdog or prune service; inspect both journals and last-prune.json", settings);
     return;
   }
