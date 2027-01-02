@@ -157,6 +157,32 @@ describe("removeUvEntries", () => {
     assert.equal(removeUvEntries(text, ["ruff"]), "[tool.uv.exclude-newer-package]\n# General note.\nother = \"2026-01-02T00:00:00Z\"\n");
   });
 
+  test("drops header comments where the package name ends with a period", () => {
+    const ruffText = [
+      "[tool.uv.exclude-newer-package]",
+      "# General note.",
+      "# Mentions ruff-lsp and ruff2.",
+      "# Security fix for ruff.",
+      'ruff = "2026-01-01T00:00:00Z"',
+      "",
+    ].join("\n");
+    assert.equal(
+      removeUvEntries(ruffText, ["ruff"]),
+      "[tool.uv.exclude-newer-package]\n# General note.\n# Mentions ruff-lsp and ruff2.\n",
+    );
+    const typingText = [
+      "[tool.uv.exclude-newer-package]",
+      "# General note.",
+      "# typing_extensions. Prune after 2026-10-16.",
+      '"typing_extensions" = "2026-01-02T00:00:00Z"',
+      "",
+    ].join("\n");
+    assert.equal(
+      removeUvEntries(typingText, ["typing-extensions"]),
+      "[tool.uv.exclude-newer-package]\n# General note.\n",
+    );
+  });
+
   test("matches names the way uv does", () => {
     const text = '[tool.uv.exclude-newer-package]\n\n# typing_extensions: fix\n"typing_extensions" = "2026-01-01T00:00:00Z"\n';
     assert.equal(removeUvEntries(text, ["Typing.Extensions"]), "[tool.uv.exclude-newer-package]\n");
