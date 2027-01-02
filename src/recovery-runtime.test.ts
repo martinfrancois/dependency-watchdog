@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync, statSync, symlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -28,7 +28,8 @@ test("durable queue deduplicates, records unavailable Codex, and preserves priva
     assert.throws(() => retryIncident(incident.key), /blocked incident/);
     assert.equal(readIncident("../../config"), null);
     assert.equal(readIncident("missing"), null);
-    rememberRecoverySettings(settings); assert.deepEqual(rememberedRecoverySettings(), settings);
+    const enabled = { ...settings, enabled: true };
+    rememberRecoverySettings(enabled); assert.deepEqual(rememberedRecoverySettings(), enabled);
     assert.equal(realpathSync(resolveExecutable("node")!), realpathSync(process.execPath));
     assert.equal(resolveExecutable("missing-tool", dir), null);
     incident.status = "resolved"; saveIncident(incident); assert.equal(enqueue(finding, settings).attempts, 0);
@@ -502,4 +503,46 @@ test("resolveExecutable ignores directories and finds a real executable later on
   assert.equal(resolveExecutable(fakeDir), null);
   assert.equal(resolveExecutable("codex", firstBin), null);
   assert.equal(resolveExecutable("codex", `${firstBin}${path.delimiter}${secondBin}`), realExec);
+});
+
+test("rememberRecoverySettings skips creating disabled state and skips unchanged rewrites", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-recovery-settings-"));
+  const prior = process.env.XDG_STATE_HOME;
+  const priorConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_STATE_HOME = path.join(dir, "state");
+  process.env.XDG_CONFIG_HOME = path.join(dir, "config");
+  t.after(() => {
+    if (prior === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prior;
+    if (priorConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = priorConfig;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const file = path.join(recoveryDirectory(), "settings.json");
+  const disabled = { ...DEFAULTS.recovery, enabled: false };
+  const enabled = { ...DEFAULTS.recovery, enabled: true };
+
+  // Disabled with no existing file does not create recovery/ or settings.json.
+  rememberRecoverySettings(disabled);
+  assert.equal(existsSync(recoveryDirectory()), false);
+  assert.equal(existsSync(file), false);
+
+  // Enabling creates the file; repeating identical settings skips rewriting it.
+  rememberRecoverySettings(enabled);
+  assert.deepEqual(rememberedRecoverySettings(), enabled);
+  const sentinel = new Date("2025-01-01T00:00:00.000Z");
+  utimesSync(file, sentinel, sentinel);
+  rememberRecoverySettings(enabled);
+  assert.equal(statSync(file).mtimeMs, sentinel.getTime());
+
+  // Turning recovery off when enabled was previously recorded still writes the update.
+  rememberRecoverySettings(disabled);
+  assert.deepEqual(rememberedRecoverySettings(), disabled);
+
+  // Malformed config fallback still uses the last remembered enabled settings.
+  rememberRecoverySettings(enabled);
+  mkdirSync(path.join(dir, "config", "dep-watchdog"), { recursive: true });
+  writeFileSync(path.join(dir, "config", "dep-watchdog", "config.json"), "{");
+  assert.deepEqual(rememberedRecoverySettings(), enabled);
 });
