@@ -568,13 +568,13 @@ test("refreshReview handles lowercase states, avoids no-op saves, and runRecover
   assert.equal(lower.status, "queued");
 
   // One failing incident in runRecovery does not stop a subsequent queued incident.
-  const failing = makeIncident({ ...finding, id: "fail-notify" });
+  // The worker follows directory order, so the first incident it will read is the one that fails.
+  for (const id of ["one", "two"]) saveIncident(makeIncident({ ...finding, id }));
+  const [failing, queued] = incidents();
+  assert.ok(failing && queued);
   failing.status = "blocked";
   failing.error = "blocked";
   saveIncident(failing);
-  const queued = makeIncident({ ...finding, id: "later-queued" });
-  queued.status = "queued";
-  saveIncident(queued);
 
   let processed = 0;
   await runRecovery(
@@ -603,6 +603,7 @@ test("refreshReview handles lowercase states, avoids no-op saves, and runRecover
   const passing = makeIncident({ ...finding, id: "passing-review" });
   passing.status = "review";
   passing.result = { ...result };
+  passing.notifiedStatus = "review"; // Already reported, so the run sends nothing.
   saveIncident(passing);
   const originalUpdatedAt = readIncident(passing.key)!.updatedAt;
   let refreshed = 0;
