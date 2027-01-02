@@ -232,7 +232,7 @@ export async function staleExclusions(
 
 /** The pnpm workspace key that lists release-age exemptions. */
 export const PNPM_EXCLUDE_KEY = "minimumReleaseAgeExclude";
-export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_EXCLUDE_KEY}:\\s*(?:#.*)?$`).test(line);
+export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_EXCLUDE_KEY}:\\s*(?:#.*)?\\s*$`).test(line);
 export const isPnpmExcludeItem = (line: string): boolean => /^\s*-\s/.test(line);
 
 export function parsePnpmExcludeItem(line: string): string {
