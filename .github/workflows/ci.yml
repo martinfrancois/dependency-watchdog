@@ -84,9 +84,18 @@ jobs:
       - name: Validate the systemd units
         run: |
           mkdir -p /tmp/units
+          node_bin="$(dirname "$(command -v node)")"
           for f in systemd/*; do
-            sed "s|__REPO_DIR__|$PWD|g" "$f" > "/tmp/units/$(basename "$f")"
+            sed \
+              -e "s|__REPO_DIR__|$PWD|g" \
+              -e "s|__NODE_BIN__|$node_bin|g" \
+              -e "s|__CONFIG_DIR__|/tmp/dep-watchdog-config|g" \
+              "$f" > "/tmp/units/$(basename "$f")"
           done
+          if grep -nE '__[A-Z_]+__' /tmp/units/*; then
+            echo "unsubstituted placeholder found in rendered systemd unit" >&2
+            exit 1
+          fi
           cd /tmp/units && for f in *; do
             systemd-analyze verify "./$f" || exit 1
           done
