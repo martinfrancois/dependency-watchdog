@@ -24,8 +24,10 @@ const run = promisify(execFile);
 const DRY_RUN = process.argv.includes("--dry-run");
 
 
+const SUBPROCESS_TIMEOUT_MS = 180_000;
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, maxBuffer: 32 * 1024 * 1024 });
+  const { stdout } = await run("git", args, { cwd, timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 });
   return stdout.trim();
 }
 
@@ -245,18 +247,19 @@ export function pnpmSearchTerms(matured: string[], editedText: string): string[]
   return parseExclusions(editedText).length ? matured : [...matured, PNPM_EXCLUDE_KEY];
 }
 
-type PnpmRunner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<unknown>;
+type PnpmRunner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }) => Promise<unknown>;
 
 /** Global pnpm settings can point at a store outside the service's writable paths. */
 export async function validatePnpm(cwd: string, execute: PnpmRunner = run): Promise<void> {
   const store = mkdtempSync(path.join(tmpdir(), "prune-pnpm-"));
   try {
     await execute("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--store-dir", store, "--ignore-pnpmfile"], {
-      cwd, env: { ...process.env, CI: "1" },
+      cwd, env: { ...process.env, CI: "1" }, timeout: SUBPROCESS_TIMEOUT_MS,
     });
   } catch (error) {
-    const e = error as { stderr?: string; stdout?: string; message?: string };
-    throw new Error(e.stderr || e.stdout || e.message || "unknown error");
+    const e = error as { stderr?: string; stdout?: string; message?: string; killed?: boolean; signal?: string | null };
+    const detail = e.stderr || e.stdout || e.message || "unknown error";
+    throw new Error(e.killed ? `timed out${e.signal ? ` (${e.signal})` : ""}: ${detail}` : detail);
   } finally {
     rmSync(store, { recursive: true, force: true });
   }
@@ -347,7 +350,7 @@ async function relockInSandbox(pyproject: string, lock: string, uvCommand: strin
     // A system interpreter only, found with a system PATH and no project files, so neither the
     // operator's shell setup nor the repository steers the choice.
     const found = (await run(uv, ["python", "find", "--no-project", "--system"], {
-      cwd: work, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: process.env.HOME ?? "" },
+      cwd: work, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: process.env.HOME ?? "" }, timeout: SUBPROCESS_TIMEOUT_MS,
     })).stdout.trim();
     const python = realpathSync(found);
     assertVisible(python);
@@ -366,7 +369,7 @@ async function relockInSandbox(pyproject: string, lock: string, uvCommand: strin
       ["rejected", sandboxedUv(["lock", "--check"], python), true],
     ];
     for (const [verb, argv, network] of steps) {
-      await run(bwrap, sandboxArgs(paths, argv, network), { maxBuffer: 8 * 1024 * 1024 }).catch((error: { stderr?: string; message?: string }) => {
+      await run(bwrap, sandboxArgs(paths, argv, network), { timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }).catch((error: { stderr?: string; message?: string }) => {
         throw new Error(`refusing to push: uv ${verb} the edited ${file}. ${String(error.stderr || error.message).trim().slice(0, 300)}`);
       });
     }
@@ -404,7 +407,7 @@ async function assertChangedFiles(dir: string, allowed: string[], required: stri
 export class PrunePushRejected extends Error {}
 export type PruneRunner = (command: string, args: string[], cwd: string) => Promise<string>;
 const publishCommand: PruneRunner = async (command, args, cwd) =>
-  (await run(command, args, { cwd, timeout: 180_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
+  (await run(command, args, { cwd, timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 
 /**
  * What a prune changed and how it was checked, as the commit and the PR should describe it, and
