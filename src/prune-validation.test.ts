@@ -16,6 +16,7 @@ test("pnpm validation overrides the configured store and removes its temporary s
     assert.ok(existsSync(store));
     assert.equal(options.cwd, "/unused");
     assert.equal(options.env.CI, "1");
+    assert.ok(Number.isFinite(options.timeout) && options.timeout > 0);
     writeFileSync(path.join(store, "index.db"), "fixture");
   });
   assert.ok(!existsSync(store));
@@ -36,6 +37,16 @@ test("pnpm validation retains stderr or the execution error when stdout is absen
     await assert.rejects(validatePnpm("/unused", async () => { throw error; }),
       /invalid yaml|pnpm not found|unknown error/);
   }
+});
+
+test("pnpm validation reports timeouts even when partial stderr is present", async () => {
+  let store = "";
+  await assert.rejects(validatePnpm("/unused", async (_command, args) => {
+    store = args[4]!;
+    writeFileSync(path.join(store, "index.db"), "fixture");
+    throw { killed: true, signal: "SIGTERM", stderr: "Progress: resolved 1" };
+  }), /timed out \(SIGTERM\): Progress: resolved 1/);
+  assert.ok(!existsSync(store));
 });
 
 test("pnpm validation never executes repository pnpmfile hooks", async () => {
