@@ -9,7 +9,7 @@ import { DEFAULTS } from "./config.ts";
 import { defaultDeps } from "./checks.ts";
 import { inspect } from "./diagnostics.ts";
 import { enqueue, incidents, readIncident, saveIncident, rememberRecoverySettings, rememberedRecoverySettings, resolveExecutable, recoveryDirectory, retryIncident, writePrivate } from "./recovery-store.ts";
-import { executeCodex, verifyResult, runRecovery, LOCK_STARTUP_GRACE_MS, queueWatchdogFailure, notifyIncident, refreshReview, reconcileIncidents } from "./recovery-runtime.ts";
+import { executeCodex, verifyResult, runRecovery, LOCK_STARTUP_GRACE_MS, queueWatchdogFailure, notifyIncident, refreshReview, reconcileIncidents, readRecoverySettings } from "./recovery-runtime.ts";
 import { makeIncident, statusMessage, type RecoveryResult } from "./recovery.ts";
 
 const finding = { id: "x", repo: "o/r", kind: "failing", url: "https://github.com/o/r/pull/1" };
@@ -508,14 +508,14 @@ test("resolveExecutable ignores directories and finds a real executable later on
 test("rememberRecoverySettings skips creating disabled state and skips unchanged rewrites", (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "watchdog-recovery-settings-"));
   const prior = process.env.XDG_STATE_HOME;
-  const priorConfig = process.env.XDG_CONFIG_HOME;
+  const priorConfig = process.env.DEP_WATCHDOG_CONFIG_DIR;
   process.env.XDG_STATE_HOME = path.join(dir, "state");
-  process.env.XDG_CONFIG_HOME = path.join(dir, "config");
+  process.env.DEP_WATCHDOG_CONFIG_DIR = path.join(dir, "config");
   t.after(() => {
     if (prior === undefined) delete process.env.XDG_STATE_HOME;
     else process.env.XDG_STATE_HOME = prior;
-    if (priorConfig === undefined) delete process.env.XDG_CONFIG_HOME;
-    else process.env.XDG_CONFIG_HOME = priorConfig;
+    if (priorConfig === undefined) delete process.env.DEP_WATCHDOG_CONFIG_DIR;
+    else process.env.DEP_WATCHDOG_CONFIG_DIR = priorConfig;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -542,7 +542,7 @@ test("rememberRecoverySettings skips creating disabled state and skips unchanged
 
   // Malformed config fallback still uses the last remembered enabled settings.
   rememberRecoverySettings(enabled);
-  mkdirSync(path.join(dir, "config", "dep-watchdog"), { recursive: true });
-  writeFileSync(path.join(dir, "config", "dep-watchdog", "config.json"), "{");
-  assert.deepEqual(rememberedRecoverySettings(), enabled);
+  mkdirSync(path.join(dir, "config"), { recursive: true });
+  writeFileSync(path.join(dir, "config", "config.json"), "{");
+  assert.deepEqual(readRecoverySettings(), enabled);
 });
