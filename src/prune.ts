@@ -247,6 +247,13 @@ export function pnpmSearchTerms(matured: string[], editedText: string): string[]
   return parseExclusions(editedText).length ? matured : [...matured, PNPM_EXCLUDE_KEY];
 }
 
+/** Name a timeout first: the partial output of a stopped command reads like a rejection. */
+function failureDetail(error: unknown): string {
+  const e = error as { stderr?: string; stdout?: string; message?: string; killed?: boolean; signal?: string | null };
+  const detail = e.stderr || e.stdout || e.message || "unknown error";
+  return e.killed ? `timed out${e.signal ? ` (${e.signal})` : ""}: ${detail}` : detail;
+}
+
 type PnpmRunner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }) => Promise<unknown>;
 
 /** Global pnpm settings can point at a store outside the service's writable paths. */
@@ -257,9 +264,7 @@ export async function validatePnpm(cwd: string, execute: PnpmRunner = run): Prom
       cwd, env: { ...process.env, CI: "1" }, timeout: SUBPROCESS_TIMEOUT_MS,
     });
   } catch (error) {
-    const e = error as { stderr?: string; stdout?: string; message?: string; killed?: boolean; signal?: string | null };
-    const detail = e.stderr || e.stdout || e.message || "unknown error";
-    throw new Error(e.killed ? `timed out${e.signal ? ` (${e.signal})` : ""}: ${detail}` : detail);
+    throw new Error(failureDetail(error));
   } finally {
     rmSync(store, { recursive: true, force: true });
   }
@@ -351,6 +356,8 @@ async function relockInSandbox(pyproject: string, lock: string, uvCommand: strin
     // operator's shell setup nor the repository steers the choice.
     const found = (await run(uv, ["python", "find", "--no-project", "--system"], {
       cwd: work, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: process.env.HOME ?? "" }, timeout: SUBPROCESS_TIMEOUT_MS,
+    }).catch((error: unknown) => {
+      throw new Error(`uv python find failed. ${failureDetail(error).trim().slice(0, 300)}`);
     })).stdout.trim();
     const python = realpathSync(found);
     assertVisible(python);
@@ -369,8 +376,8 @@ async function relockInSandbox(pyproject: string, lock: string, uvCommand: strin
       ["rejected", sandboxedUv(["lock", "--check"], python), true],
     ];
     for (const [verb, argv, network] of steps) {
-      await run(bwrap, sandboxArgs(paths, argv, network), { timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }).catch((error: { stderr?: string; message?: string }) => {
-        throw new Error(`refusing to push: uv ${verb} the edited ${file}. ${String(error.stderr || error.message).trim().slice(0, 300)}`);
+      await run(bwrap, sandboxArgs(paths, argv, network), { timeout: SUBPROCESS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }).catch((error: unknown) => {
+        throw new Error(`refusing to push: uv ${verb} the edited ${file}. ${failureDetail(error).trim().slice(0, 300)}`);
       });
     }
     return readFileSync(path.join(work, UV_LOCK), "utf8");
