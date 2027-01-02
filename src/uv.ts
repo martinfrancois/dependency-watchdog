@@ -159,8 +159,11 @@ export function removeUvEntries(text: string, names: string[]): string {
     if (top - 1 > bounds.start && /^\s*$/.test(lines[top - 1] ?? "")) {
       for (let j = top - 1; j < i; j++) drop.add(j);
     } else {
-      const mentions = new RegExp(`(^|[^A-Za-z0-9_.-])${escape(name)}([^A-Za-z0-9_.-]|$)`, "i");
-      for (let j = top; j < i; j++) if (mentions.test(normalizeName(lines[j] ?? ""))) drop.add(j);
+      const mentions = new RegExp(
+        `(^|[^A-Za-z0-9_.-])${escape(name).replaceAll("-", "[-_.]+")}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`,
+        "i",
+      );
+      for (let j = top; j < i; j++) if (mentions.test(lines[j] ?? "")) drop.add(j);
     }
   }
   return lines.filter((_, i) => !drop.has(i)).join("\n");
