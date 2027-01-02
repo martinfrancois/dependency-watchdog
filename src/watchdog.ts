@@ -1,3 +1,4 @@
+import { parseWatchdog, UsageError } from "./arguments.ts";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -10,8 +11,8 @@ import { notifyIncident, queueWatchdogFailure, readRecoverySettings, reconcileIn
 import type { Finding, State } from "./types.ts";
 
 
-export function isReadOnly(): boolean {
-  return process.argv.includes("--dry-run") || process.argv.includes("--json");
+export function isReadOnly(argv = process.argv.slice(2)): boolean {
+  return parseWatchdog(argv).readOnly;
 }
 
 /**
@@ -117,9 +118,9 @@ export function saveReport(report: Report): void {
   writeJsonAtomic(path.join(path.dirname(statePath()), "last-run.json"), report, 2);
 }
 
-export async function runWatchdog(): Promise<void> {
+export async function runWatchdog(argv = process.argv.slice(2)): Promise<void> {
+  const { readOnly, json } = parseWatchdog(argv);
   const settings = loadSettings();
-  const readOnly = isReadOnly();
   const state = loadState();
   const discovery = await discoverRepos(settings).catch((error: unknown) => {
     if (!readOnly) saveState(forgetUnconfirmed(state));
@@ -127,7 +128,7 @@ export async function runWatchdog(): Promise<void> {
   });
   const report = await inspect(settings, discovery, state);
   if (readOnly) {
-    if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    if (json) console.log(JSON.stringify(report, null, 2));
     else {
       const { owners, repos, excluded } = report.discovery;
       console.log(`watching ${repos.length} repositories of ${owners.join(", ")}: ${repos.join(", ")}`);
@@ -171,7 +172,7 @@ export async function runWatchdog(): Promise<void> {
 export async function handleFailure(error: unknown): Promise<void> {
   console.error(safeError(error));
   // Without a configuration directory there is no channel to notify and no heartbeat to fail.
-  if (!isReadOnly() && !(error instanceof ConfigDirUnset)) {
+  if (!(error instanceof UsageError) && !isReadOnly() && !(error instanceof ConfigDirUnset)) {
     if (process.env.DEP_WATCHDOG_RECOVERY !== "1") {
       try {
         const settings = readRecoverySettings();

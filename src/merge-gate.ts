@@ -1,3 +1,4 @@
+import { parseMergeGate } from "./arguments.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -75,9 +76,9 @@ export async function inspectMergeGate(repo: string, number: number, localChecks
     truncated: botBodies.some((body) => typeof body !== "string") || review.reviewThreads.pageInfo.hasNextPage || review.reviews.pageInfo.hasNextPage || review.comments.pageInfo.hasNextPage || review.reviewThreads.nodes.some((t) => t.comments.pageInfo.hasNextPage),
   }, localChecksPassed);
 }
-export async function runMergeGate(run: GateRunner = gh): Promise<void> {
-  const [repo, number] = process.argv.slice(2);
-  const result = await inspectMergeGate(repo ?? "", Number(number), process.argv.includes("--local-checks-passed"), run);
+export async function runMergeGate(run: GateRunner = gh, argv = process.argv.slice(2)): Promise<void> {
+  const { repo, number, localChecksPassed } = parseMergeGate(argv);
+  const result = await inspectMergeGate(repo, number, localChecksPassed, run);
   console.log(JSON.stringify(result, null, 2));
   if (!result.allowed) process.exitCode = 1;
 }
