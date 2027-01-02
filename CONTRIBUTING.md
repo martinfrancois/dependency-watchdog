@@ -65,7 +65,15 @@ node src/cli-recovery.ts --status
 node src/cli-merge-gate.ts
 GITHUB_REPOSITORY_OWNER= node src/cli-tumbleweed-mirror.ts --dry-run
 units="$(mktemp -d)"
-for f in systemd/*; do sed "s|__REPO_DIR__|$PWD|g" "$f" > "$units/$(basename "$f")"; done
+node_bin="$(dirname "$(command -v node)")"
+for f in systemd/*; do
+  sed \
+    -e "s|__REPO_DIR__|$PWD|g" \
+    -e "s|__NODE_BIN__|$node_bin|g" \
+    -e "s|__CONFIG_DIR__|/tmp/dep-watchdog-config|g" \
+    "$f" > "$units/$(basename "$f")"
+done
+! grep -nE '__[A-Z_]+__' "$units"/*
 (cd "$units" && for f in *; do systemd-analyze verify "./$f" || exit 1; done)
 bash -n install.sh
 ```
