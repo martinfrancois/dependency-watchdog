@@ -100,7 +100,7 @@ export async function fileContents(
     );
     return Buffer.from(res.content, "base64").toString("utf8");
   } catch (error) {
-    if (/\b404\b/.test((error as Error).message)) return null;
+    if (/\bHTTP 404\b/.test((error as Error).message)) return null;
     throw error;
   }
 }

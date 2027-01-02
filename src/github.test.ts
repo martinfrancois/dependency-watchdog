@@ -233,8 +233,20 @@ describe("fileContents", () => {
 
   test("returns null for a file that does not exist", async () => {
     // A missing workspace file is normal, not an error: it means that repository has no gate.
-    const failing = async () => { throw new Error("404"); };
+    const failing = async () => { throw new Error("gh: Not Found (HTTP 404)"); };
     assert.equal(await fileContents("o/r", "missing.yaml", "HEAD", failing), null);
+  });
+
+  test("rejects errors whose repository or file path contains 404", async () => {
+    const failing = async () => {
+      throw new Error(
+        "Command failed: gh api repos/o/404-page/contents/pnpm-workspace.yaml\ngh: Bad credentials (HTTP 401)",
+      );
+    };
+    await assert.rejects(
+      fileContents("o/404-page", "pnpm-workspace.yaml", "HEAD", failing),
+      /HTTP 401/,
+    );
   });
 });
 
