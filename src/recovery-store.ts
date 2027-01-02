@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { statePath, writeJsonAtomic } from "./config.ts";
+import { DEFAULTS, statePath, writeJsonAtomic } from "./config.ts";
 import { makeIncident, shouldQueue, type Incident } from "./recovery.ts";
 import type { Finding, RecoverySettings } from "./types.ts";
 
@@ -81,10 +81,18 @@ export function enqueue(finding: Finding, settings: RecoverySettings): Incident 
   return incident;
 }
 export function rememberRecoverySettings(settings: RecoverySettings): void {
-  writePrivate(path.join(recoveryDirectory(), "settings.json"), settings);
+  const file = path.join(recoveryDirectory(), "settings.json");
+  const serialized = JSON.stringify(settings, null, 2);
+  if (existsSync(file)) {
+    if (readFileSync(file, "utf8") === serialized) return;
+  } else if (!settings.enabled) {
+    return;
+  }
+  writePrivate(file, settings);
 }
 export function rememberedRecoverySettings(): RecoverySettings {
-  return JSON.parse(readFileSync(path.join(recoveryDirectory(), "settings.json"), "utf8")) as RecoverySettings;
+  const file = path.join(recoveryDirectory(), "settings.json");
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as RecoverySettings : DEFAULTS.recovery;
 }
 
 export function retryIncident(key: string): Incident {
