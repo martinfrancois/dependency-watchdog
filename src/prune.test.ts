@@ -85,6 +85,30 @@ describe("parseExclusions", () => {
     const yaml = `minimumReleaseAgeExclude:\n  - a@1.0.0\n\n  - b@2.0.0\n`;
     assert.deepEqual(parseExclusions(yaml), ["a@1.0.0", "b@2.0.0"]);
   });
+
+  test("handles inline comments on key and items and zero-indented sequence items", () => {
+    const yaml = [
+      "minimumReleaseAgeExclude: # temporary security fixes",
+      '  - "@next/env@16.3.0" # CVE-2026-1234',
+      "  - 'quoted@1.2.3' # single-quoted",
+      "  - lodash@4.17.21 # unquoted",
+      "- zero@1.0.0 # column-zero item",
+      "other: true",
+      "",
+    ].join("\n");
+    assert.deepEqual(parseExclusions(yaml), [
+      "@next/env@16.3.0",
+      "quoted@1.2.3",
+      "lodash@4.17.21",
+      "zero@1.0.0",
+    ]);
+
+    const removed = removeEntries(yaml, ["@next/env@16.3.0", "zero@1.0.0"]);
+    assert.deepEqual(parseExclusions(removed), ["quoted@1.2.3", "lodash@4.17.21"]);
+    assert.doesNotThrow(() =>
+      assertPruneOutcome(parseExclusions(yaml), ["@next/env@16.3.0", "zero@1.0.0"], removed, "pnpm-workspace.yaml"),
+    );
+  });
 });
 
 describe("removeEntries", () => {

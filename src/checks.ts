@@ -232,7 +232,15 @@ export async function staleExclusions(
 
 /** The pnpm workspace key that lists release-age exemptions. */
 export const PNPM_EXCLUDE_KEY = "minimumReleaseAgeExclude";
-export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_EXCLUDE_KEY}:\\s*$`).test(line);
+export const isPnpmExcludeKey = (line: string): boolean => new RegExp(`^${PNPM_EXCLUDE_KEY}:\\s*(?:#.*)?$`).test(line);
+export const isPnpmExcludeItem = (line: string): boolean => /^\s*-\s/.test(line);
+
+export function parsePnpmExcludeItem(line: string): string {
+  const rest = line.trim().slice(2).trim();
+  const quoted = /^(["'])(.*?)\1(?:\s+#.*)?\s*$/.exec(rest);
+  if (quoted) return quoted[2]!;
+  return rest.replace(/\s+#.*$/, "").trim();
+}
 
 /** Per-repository pnpm cooldown from top-level `minimumReleaseAge` (in minutes), in ms, or null. */
 export function pnpmCooldownMs(yamlText: string): number | null {
@@ -264,15 +272,15 @@ export function parseExclusions(yamlText: string): string[] {
   const out: string[] = [];
   for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (/^\s+-\s/.test(line)) {
-      out.push(line.trim().slice(2).trim().replace(/^["']|["']$/g, ""));
+    if (isPnpmExcludeItem(line)) {
+      out.push(parsePnpmExcludeItem(line));
       continue;
     }
     if (/^\s*$/.test(line) || (/^\s*#/.test(line) && !/^\S/.test(line))) continue;
     if (/^\s*#/.test(line)) {
       let look = i + 1;
       while (look < lines.length && /^\s*(#|$)/.test(lines[look] ?? "")) look++;
-      if (look < lines.length && /^\s+-\s/.test(lines[look] ?? "")) continue;
+      if (look < lines.length && isPnpmExcludeItem(lines[look] ?? "")) continue;
       break;
     }
     break;

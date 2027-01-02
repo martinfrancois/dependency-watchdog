@@ -15,7 +15,7 @@ import { safeError } from "./diagnostics.ts";
 import { discoverRepos } from "./discovery.ts";
 import { resolveExecutable } from "./recovery-store.ts";
 import type { Settings } from "./types.ts";
-import { isPnpmExcludeKey, parseExclusions, PNPM_EXCLUDE_KEY, pnpmCooldownMs, publishedAt } from "./checks.ts";
+import { isPnpmExcludeItem, isPnpmExcludeKey, parseExclusions, parsePnpmExcludeItem, PNPM_EXCLUDE_KEY, pnpmCooldownMs, publishedAt } from "./checks.ts";
 import {
   assertSameVersions, assertUvOutcome, describeUvEntry, expectedLockAfterPrune, isUvSettingsFile, maturedUvEntries, parseUvExclusions,
   assertVisible, PREFLIGHT, removeUvEntries, sandboxArgs, sandboxedUv, uvCooldownMs,
@@ -45,7 +45,7 @@ export function removeEntries(yamlText: string, doomed: string[]): string {
   const start = lines.findIndex(isPnpmExcludeKey);
   if (start === -1) return yamlText;
 
-  const isItem = (l: string): boolean => /^\s+-\s/.test(l);
+  const isItem = isPnpmExcludeItem;
   const isComment = (l: string): boolean => /^\s*#/.test(l);
   const isBlank = (l: string): boolean => /^\s*$/.test(l);
 
@@ -82,7 +82,7 @@ export function removeEntries(yamlText: string, doomed: string[]): string {
   end = lastItem + 1; // never swallow trailing comments that belong to whatever comes next
 
   const body = lines.slice(start + 1, end);
-  const entryOf = (l: string): string => l.trim().slice(2).trim().replace(/^["']|["']$/g, "");
+  const entryOf = parsePnpmExcludeItem;
   // A comment that names a removed entry describes that entry (Renovate writes one per security
   // fix), so it goes with it. Comments that name nothing or only a superstring stay.
   const doomedPatterns = doomed.map(wholeName);
