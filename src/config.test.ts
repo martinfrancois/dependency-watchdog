@@ -97,6 +97,25 @@ describe("loadSettings", () => {
     assert.deepEqual(m.loadSettings().owners, []);
   });
 
+  test("rejects unknown keys and non-object values inside nested sections", () => {
+    for (const [section, key] of [
+      ["thresholds", "securityPRHours"],
+      ["checks", "securityPRs"],
+      ["recovery", "maxAttempt"],
+    ] as const) {
+      const m = loadWith({ "config.json": JSON.stringify({ [section]: { [key]: 1 } }) });
+      assert.throws(() => m.loadSettings(), new RegExp(`unknown ${section} settings ${key}`));
+      const commented = loadWith({ "config.json": JSON.stringify({ [section]: { $comment: "ok" } }) });
+      assert.doesNotThrow(() => commented.loadSettings());
+    }
+    for (const section of ["thresholds", "checks", "recovery", "workspaceFiles"]) {
+      for (const value of [null, [], true, "x", 1]) {
+        const m = loadWith({ "config.json": JSON.stringify({ [section]: value }) });
+        assert.throws(() => m.loadSettings(), new RegExp(`"${section}" must hold a JSON object`));
+      }
+    }
+  });
+
   test("keeps the owners and repositories to exclude", () => {
     const listed = loadWith({ "config.json": JSON.stringify({ owners: ["me", "my-org"], exclude: ["me/old"] }) });
     assert.deepEqual(listed.loadSettings().owners, ["me", "my-org"]);

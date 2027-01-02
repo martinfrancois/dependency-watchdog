@@ -132,6 +132,8 @@ function readJsonIfPresent(file: string): unknown {
 const REPO_NAME = /^[^/\s]+\/[^/\s]+$/;
 const isRepoList = (value: unknown) =>
   Array.isArray(value) && value.every((r) => typeof r === "string" && REPO_NAME.test(r));
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Non-secret settings: whose repositories to watch, thresholds, commit identity.
@@ -151,6 +153,19 @@ export function loadSettings(): Settings {
   const unknown = Object.keys(user).filter((key) => !key.startsWith("$") && !Object.hasOwn(DEFAULTS, key));
   if (unknown.length) {
     throw new Error(`${file}: unknown settings ${unknown.join(", ")}; see config.example.json`);
+  }
+  for (const section of ["thresholds", "checks", "recovery", "workspaceFiles"] as const) {
+    if (!Object.hasOwn(user, section)) continue;
+    const raw: unknown = user[section];
+    if (!isPlainObject(raw)) {
+      throw new Error(`${file}: "${section}" must hold a JSON object`);
+    }
+    if (section !== "workspaceFiles") {
+      const bad = Object.keys(raw).filter((key) => !key.startsWith("$") && !Object.hasOwn(DEFAULTS[section], key));
+      if (bad.length) {
+        throw new Error(`${file}: unknown ${section} settings ${bad.join(", ")}; see config.example.json`);
+      }
+    }
   }
 
   const settings = {
