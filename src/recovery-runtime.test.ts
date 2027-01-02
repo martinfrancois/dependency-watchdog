@@ -546,3 +546,77 @@ test("rememberRecoverySettings skips creating disabled state and skips unchanged
   writeFileSync(path.join(dir, "config", "config.json"), "{");
   assert.deepEqual(readRecoverySettings(), enabled);
 });
+
+test("refreshReview handles lowercase states, avoids no-op saves, and runRecovery isolates failures", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "watchdog-refresh-isolate-"));
+  const prior = process.env.XDG_STATE_HOME;
+  const priorExitCode = process.exitCode;
+  process.env.XDG_STATE_HOME = dir;
+  t.after(() => {
+    process.exitCode = priorExitCode;
+    if (prior === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = prior;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Lowercase check state is recognized as a failure.
+  const lower = makeIncident({ ...finding, id: "lower" });
+  lower.status = "review";
+  lower.result = { ...result };
+  lower.attempts = 1;
+  await refreshReview(lower, DEFAULTS.recovery, async () => '{"state":"OPEN","statusCheckRollup":[{"state":"failure"}]}');
+  assert.equal(lower.status, "queued");
+
+  // One failing incident in runRecovery does not stop a subsequent queued incident.
+  const failing = makeIncident({ ...finding, id: "fail-notify" });
+  failing.status = "blocked";
+  failing.error = "blocked";
+  saveIncident(failing);
+  const queued = makeIncident({ ...finding, id: "later-queued" });
+  queued.status = "queued";
+  saveIncident(queued);
+
+  let processed = 0;
+  await runRecovery(
+    {
+      settings: { ...DEFAULTS.recovery, enabled: true },
+      io: {
+        save: saveIncident,
+        notify: async (inc) => {
+          if (inc.key === failing.key) throw new Error("notify boom");
+        },
+        execute: async () => {
+          processed++;
+          return { ...result, outcome: "blocked", summary: "done" };
+        },
+        verify: async () => {},
+      },
+    },
+    [],
+  );
+  assert.equal(processed, 1);
+  assert.equal(process.exitCode, 1);
+  process.exitCode = priorExitCode;
+
+  // No-op refreshReview in runRecovery leaves incident.updatedAt untouched.
+  rmSync(recoveryDirectory(), { recursive: true, force: true });
+  const passing = makeIncident({ ...finding, id: "passing-review" });
+  passing.status = "review";
+  passing.result = { ...result };
+  saveIncident(passing);
+  const originalUpdatedAt = readIncident(passing.key)!.updatedAt;
+  let refreshed = 0;
+  await new Promise((r) => setTimeout(r, 20));
+  await runRecovery(
+    {
+      settings: { ...DEFAULTS.recovery, enabled: true },
+      refresh: async (inc, s) => {
+        refreshed++;
+        await refreshReview(inc, s, async () => '{"state":"OPEN","statusCheckRollup":[{"conclusion":"SUCCESS"}]}');
+      },
+    },
+    [],
+  );
+  assert.equal(refreshed, 1);
+  assert.equal(readIncident(passing.key)!.updatedAt, originalUpdatedAt);
+});

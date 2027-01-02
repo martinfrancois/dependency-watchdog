@@ -110,7 +110,7 @@ export async function verifyResult(incident: Incident, result: RecoveryResult, s
       const pr = JSON.parse(await run("gh", ["pr", "view", url, "--json", "state,url,headRefOid,statusCheckRollup,isCrossRepository,headRepositoryOwner,mergeCommit"])) as PullRequest;
       if (result.outcome === "review") {
         if (pr.state !== "OPEN") throw new Error("Review PR is not open");
-        if (pr.statusCheckRollup.some((c) => ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED"].includes((c.conclusion ?? c.state ?? "").toUpperCase()))) throw new Error("Review PR still has failed checks");
+        if (hasFailedCheck(pr, [...FAILED_CHECK_STATES, "CANCELLED"])) throw new Error("Review PR still has failed checks");
         if (watchdogRepair) {
           if (pr.headRepositoryOwner.login.toLowerCase() !== account || (account !== owner && !pr.isCrossRepository)) throw new Error("Non-owner watchdog repairs require a PR from the authenticated account's fork");
           if (pr.headRefOid !== result.deployedRevision) throw new Error("Review PR does not contain the exact locally verified deployment revision");
@@ -128,12 +128,16 @@ export async function verifyResult(incident: Incident, result: RecoveryResult, s
   if (!report.complete || report.findings.some((f) => f.id === incident.finding.id)) throw new Error("Independent scan still reports the incident or incomplete coverage");
   result.verification.push("Worker independently reran the deployed watchdog and verified the incident is absent.");
 }
+const FAILED_CHECK_STATES = ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED"];
+const hasFailedCheck = (pr: PullRequest, states = FAILED_CHECK_STATES): boolean =>
+  pr.statusCheckRollup.some((c) => states.includes((c.conclusion ?? c.state ?? "").toUpperCase()));
+
 export async function refreshReview(incident: Incident, settings: RecoverySettings, run = command): Promise<void> {
   if (incident.status !== "review" || !incident.result?.prUrls.length || incident.awaitingChecks) return;
   const prs: PullRequest[] = [];
   for (const url of incident.result.prUrls) prs.push(JSON.parse(await run("gh", ["pr", "view", url, "--json", "state,statusCheckRollup"])) as PullRequest);
   if (prs.some((pr) => pr.state === "OPEN")) {
-    if (prs.some((pr) => pr.state === "OPEN" && pr.statusCheckRollup.some((c) => ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED"].includes(c.conclusion ?? c.state ?? "")))) {
+    if (prs.some((pr) => pr.state === "OPEN" && hasFailedCheck(pr))) {
       incident.status = incident.attempts < settings.maxAttempts ? "queued" : "blocked";
       incident.error = "The review PR has failing checks; the proposed repair needs further work.";
       delete incident.result;
@@ -198,7 +202,7 @@ export function readRecoverySettings(): RecoverySettings {
 // A lock without a usable pid may belong to a worker that is still starting for this long.
 export const LOCK_STARTUP_GRACE_MS = 60_000;
 function processAlive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch { return false; } }
-export async function runRecovery(options: { settings?: RecoverySettings; io?: import("./recovery-worker.ts").WorkerIO } = {}, argv = process.argv.slice(2)): Promise<void> {
+export async function runRecovery(options: { settings?: RecoverySettings; io?: import("./recovery-worker.ts").WorkerIO; refresh?: typeof refreshReview } = {}, argv = process.argv.slice(2)): Promise<void> {
   const flags = parseRecovery(argv);
   if (flags.status) { console.log(JSON.stringify(incidents(), null, 2)); return; }
   const settings = options.settings ?? readRecoverySettings();
@@ -224,20 +228,26 @@ export async function runRecovery(options: { settings?: RecoverySettings; io?: i
   writeFileSync(path.join(lock, "pid"), String(process.pid), { mode: 0o600 });
   try {
     for (const pending of incidents()) {
-      const incident = readIncident(pending.key)!;
-      if (incident.status === "investigating") {
-        if (incident.pid && processAlive(incident.pid)) continue;
-        incident.status = incident.attempts < settings.maxAttempts ? "queued" : "blocked";
-        incident.error = `The previous worker stopped before returning a verified result; private logs: ${attemptDirectory(incident)}`;
-        saveIncident(incident);
+      try {
+        const incident = readIncident(pending.key)!;
+        if (incident.status === "investigating") {
+          if (incident.pid && processAlive(incident.pid)) continue;
+          incident.status = incident.attempts < settings.maxAttempts ? "queued" : "blocked";
+          incident.error = `The previous worker stopped before returning a verified result; private logs: ${attemptDirectory(incident)}`;
+          saveIncident(incident);
+        }
+        if (incident.status === "review" && !options.io) {
+          const before = JSON.stringify(incident);
+          await (options.refresh ?? refreshReview)(incident, settings);
+          if (JSON.stringify(incident) !== before) saveIncident(incident);
+        }
+        if (incident.status === "queued") {
+          await processIncident(incident, settings, options.io ?? { save: saveIncident, notify: notifyIncident, execute: executeCodex, verify: verifyResult });
+        } else await (options.io?.notify ?? notifyIncident)(incident);
+      } catch (error) {
+        console.error(safeError(error));
+        process.exitCode = 1;
       }
-      if (incident.status === "review" && !options.io) {
-        await refreshReview(incident, settings);
-        saveIncident(incident);
-      }
-      if (incident.status === "queued") {
-        await processIncident(incident, settings, options.io ?? { save: saveIncident, notify: notifyIncident, execute: executeCodex, verify: verifyResult });
-      } else await (options.io?.notify ?? notifyIncident)(incident);
     }
   } finally { rmSync(lock, { recursive: true, force: true }); }
 }
